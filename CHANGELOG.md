@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Changed
 - Usage reporting sends one report per day by default instead of one per 5 minutes, so the Yivi Portal learns on which day sessions took place but not at what time. Reports are now sealed only at the end of an interval, and intervals end on multiples of their length in UTC: midnight for the default of a day, the whole hour for an hour. Before, a server that had been quiet for a while sealed its report within 10 seconds of the next session, which showed the Portal almost to the second when that session ended. `--usage-reporting-interval` now accepts up to `24h` (was `6h`). Counts stay in memory until their interval is sealed: a clean stop still sends them in the final report, but a server that is killed loses up to a day of counts at the default. The Portal shows a day's usage after midnight UTC.
+- Update Go dependencies to their latest releases: `github.com/bwesterb/go-atum` 1.1.6 → 1.1.7, `github.com/go-co-op/gocron/v2` 2.23.0 → 2.23.2, `golang.org/x/crypto` 0.57.0 → 0.59.0, `golang.org/x/sync` 0.23.0 → 0.25.0, `golang.org/x/term` 0.46.0 → 0.48.0 and `golang.org/x/text` 0.42.0 → 0.44.0
 
 ## [1.6.1] - 2026-11-24
 ### Added
