@@ -239,7 +239,12 @@ type Credential struct {
 	// Whether or not revocation is supported for this credential.
 	RevocationSupported bool `json:"revocation_supported"`
 	// URL at which this credential can be issued (if any), resolved to the current locale.
+	// Nil when the credential type is Deprecated.
 	IssueURL *string `json:"issue_url"`
+	// Whether the scheme no longer issues this credential type, because it or its
+	// issuer is deprecated. The credential can still be disclosed, but not obtained
+	// again.
+	Deprecated bool `json:"deprecated"`
 }
 
 // CredentialToLogCredential converts a Credential to a LogCredential, extracting formats
@@ -351,7 +356,12 @@ type SelectableCredentialInstance struct {
 	// Whether or not revocation is supported for this credential.
 	RevocationSupported bool `json:"revocation_supported"`
 	// URL at which this credential can be issued (if any), resolved to the current locale.
+	// Nil when the credential type is Deprecated.
 	IssueURL *string `json:"issue_url"`
+	// Whether the scheme no longer issues this credential type, because it or its
+	// issuer is deprecated. The credential can still be disclosed, but not obtained
+	// again.
+	Deprecated bool `json:"deprecated"`
 }
 
 // NewTranslatedString returns a TranslatedString containing the specified string for each supported language,
