@@ -5,6 +5,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.7.0] - 2026-12-02
+### Added
+- `Credential` and `SelectableCredentialInstance` in `clientmodels` tell the app whether the scheme still issues the credential type: `deprecated` is true when the type or its issuer has a `DeprecatedSince` that has passed. The Yivi app can then say that such a credential cannot be renewed, without reading the scheme itself. `Configuration.CredentialTypeDeprecated` holds the rule, which IRMA disclosures already applied.
+
+### Changed
+- The client no longer offers credential types that the scheme no longer issues. Their `issue_url` is empty in the client models, the credential store leaves them out, and OpenID4VP requests no longer offer them to obtain, as IRMA requests already did not. Such a type can keep an issue URL whose issuer is gone: iDIN's led to a certificate warning or a 404. A credential the user holds can still be disclosed. Activity log entries (`LogCredential`) are unchanged and still carry the issue URL.
+- Usage reporting sends one report per day by default instead of one per 5 minutes, so the Yivi Portal learns on which day sessions took place but not at what time. Reports are now sealed only at the end of an interval, and intervals end on multiples of their length in UTC: midnight for the default of a day, the whole hour for an hour. Before, a server that had been quiet for a while sealed its report within 10 seconds of the next session, which showed the Portal almost to the second when that session ended. `--usage-reporting-interval` now accepts up to `24h` (was `6h`). Counts stay in memory until their interval is sealed: a clean stop still sends them in the final report, but a server that is killed loses up to a day of counts at the default. The Portal shows a day's usage after midnight UTC.
+- Update Go dependencies to their latest releases: `github.com/bwesterb/go-atum` 1.1.6 → 1.1.7, `github.com/go-co-op/gocron/v2` 2.23.0 → 2.23.2, `golang.org/x/crypto` 0.57.0 → 0.59.0, `golang.org/x/sync` 0.23.0 → 0.25.0, `golang.org/x/term` 0.46.0 → 0.48.0 and `golang.org/x/text` 0.42.0 → 0.44.0
+
+## [1.6.1] - 2026-11-24
 ### Added
 - Requestors in a requestor scheme can state where end users reach their support: the optional fields `support_email` and `support_url` in `requestors.json`, on `RequestorInfo` as `SupportEmail` and `SupportURL`. They are part of the `Configuration` the Yivi app receives, so it can put a user through to the organisation instead of to Yivi support. The values are not validated when parsing, so a mistake in one of them cannot disable the scheme. Earlier versions ignore the fields
 
@@ -1024,7 +1035,9 @@ This release contains several large new features. In particular, the shoulder su
 - Combined issuance-disclosure requests with two schemes one of which has a keyshare server now work as expected
 - Various other bugfixes
 
-[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/privacybydesign/irmago/compare/v1.6.1...v1.7.0
+[1.6.1]: https://github.com/privacybydesign/irmago/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/privacybydesign/irmago/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/privacybydesign/irmago/compare/v1.4.3...v1.5.0
 [1.4.3]: https://github.com/privacybydesign/irmago/compare/v1.4.2...v1.4.3

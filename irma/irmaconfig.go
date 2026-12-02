@@ -454,6 +454,23 @@ func (conf *Configuration) ContainsCredentialType(cred CredentialTypeIdentifier)
 		conf.CredentialTypes[cred] != nil
 }
 
+// CredentialTypeDeprecated reports whether the scheme no longer issues the credential
+// type: it or its issuer has a DeprecatedSince that has passed. Credentials of such a
+// type can still be held and disclosed, but no longer obtained. A DeprecatedSince in
+// the future is not in effect yet. Unknown credential types are not deprecated.
+func (conf *Configuration) CredentialTypeDeprecated(cred CredentialTypeIdentifier) bool {
+	credType := conf.CredentialTypes[cred]
+	if credType == nil {
+		return false
+	}
+	now := Timestamp(time.Now())
+	if since := credType.DeprecatedSince; !since.IsZero() && since.Before(now) {
+		return true
+	}
+	issuer := conf.Issuers[credType.IssuerIdentifier()]
+	return issuer != nil && !issuer.DeprecatedSince.IsZero() && issuer.DeprecatedSince.Before(now)
+}
+
 func (conf *Configuration) addReverseHash(credid CredentialTypeIdentifier) {
 	hash := sha256.Sum256([]byte(credid.String()))
 	conf.reverseHashes[base64.StdEncoding.EncodeToString(hash[:16])] = credid
