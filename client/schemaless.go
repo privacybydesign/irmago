@@ -21,6 +21,10 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 		if !cred.IsInCredentialStore {
 			continue
 		}
+		// Adding one would only lead to an issuer that no longer issues it.
+		if irmaConfig.CredentialTypeDeprecated(cred.Identifier()) {
+			continue
+		}
 
 		issuerId := cred.IssuerIdentifier()
 		issuer, ok := irmaConfig.Issuers[issuerId]
@@ -184,8 +188,18 @@ func createCredentialDescriptor(
 		Category:     category,
 		Image:        clientmodels.ImageFromFile(info.Logo(irmaConfig)),
 		Attributes:   attributes,
-		IssueURL:     issueURL,
+		IssueURL:     issueURLUnlessDeprecated(irmaConfig, id, issueURL),
 	}, nil
+}
+
+// issueURLUnlessDeprecated returns issueURL, or nil when the scheme no longer
+// issues the credential type: its issue URL can outlive the issuer behind it, as
+// iDIN's did. Without an issue URL the app offers no way to obtain it.
+func issueURLUnlessDeprecated(irmaConfig *irma.Configuration, id irma.CredentialTypeIdentifier, issueURL *string) *string {
+	if irmaConfig.CredentialTypeDeprecated(id) {
+		return nil
+	}
+	return issueURL
 }
 
 func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialTypeIdentifier, locale string) (*clientmodels.CredentialDescriptor, error) {
@@ -221,7 +235,7 @@ func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialT
 		Category:     category,
 		Image:        clientmodels.ImageFromFile(info.Logo(irmaConfig)),
 		Attributes:   attributes,
-		IssueURL:     issueURL,
+		IssueURL:     issueURLUnlessDeprecated(irmaConfig, id, issueURL),
 	}, nil
 }
 
@@ -326,7 +340,8 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 				Attributes:          attributes,
 				Revoked:             cred.Revoked,
 				RevocationSupported: cred.RevocationSupported,
-				IssueURL:            issueURL,
+				IssueURL:            issueURLUnlessDeprecated(irmaConfig, cred.Identifier(), issueURL),
+				Deprecated:          irmaConfig.CredentialTypeDeprecated(cred.Identifier()),
 			}
 
 			issuanceDate := time.Time(cred.SignedOn).Unix()
