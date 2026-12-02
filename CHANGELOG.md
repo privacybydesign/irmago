@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.7.0] - 2026-12-02
 ### Added
 - `Credential` and `SelectableCredentialInstance` in `clientmodels` tell the app whether the scheme still issues the credential type: `deprecated` is true when the type or its issuer has a `DeprecatedSince` that has passed. The Yivi app can then say that such a credential cannot be renewed, without reading the scheme itself. `Configuration.CredentialTypeDeprecated` holds the rule, which IRMA disclosures already applied.
 
@@ -1010,7 +1012,8 @@ This release contains several large new features. In particular, the shoulder su
 - Combined issuance-disclosure requests with two schemes one of which has a keyshare server now work as expected
 - Various other bugfixes
 
-[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/privacybydesign/irmago/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/privacybydesign/irmago/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/privacybydesign/irmago/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/privacybydesign/irmago/compare/v1.4.3...v1.5.0
