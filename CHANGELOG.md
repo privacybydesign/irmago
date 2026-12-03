@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- A session request with a `nextSession` can set `nextSession.timeout`: how many seconds the server waits for the `nextSession` URL to respond. Before, it always waited at most 4 seconds, which can be too short for a requestor that has to ask someone else what to issue next. The new `max_next_session_timeout` server option caps the timeout and defaults to 4 seconds, so nothing changes until a server raises it. A request asking for more than the cap is refused. A cap above 15 seconds is of no use, because the Yivi app gives up after 20.
 
 ## [1.7.0] - 2026-12-02
 ### Added
