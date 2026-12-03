@@ -596,12 +596,7 @@ func (client *IrmaClient) addCredSuggestion(
 	haveCandidates bool,
 ) bool {
 	credType := client.Configuration.CredentialTypes[credTypeID]
-	credDeprecatedSince := credType.DeprecatedSince
-	issuerDeprecatedSince := client.Configuration.Issuers[credType.IssuerIdentifier()].DeprecatedSince
-	now := irma.Timestamp(time.Now())
-
-	if (!credDeprecatedSince.IsZero() && credDeprecatedSince.Before(now)) ||
-		(!issuerDeprecatedSince.IsZero() && issuerDeprecatedSince.Before(now)) {
+	if client.Configuration.CredentialTypeDeprecated(credTypeID) {
 		return false
 	}
 

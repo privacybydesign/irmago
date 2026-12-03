@@ -311,6 +311,7 @@ type Credential struct {
 	// Whether or not revocation is supported for this credential.
 	RevocationSupported bool `json:"revocation_supported"`
 	// URL at which this credential can be issued (if any), resolved to the current locale.
+	// Nil when the credential type is Deprecated.
 	IssueURL *string `json:"issue_url"`
 	// Whether the scheme allows only one credential of this type in the wallet
 	// (ShouldBeSingleton): issuing a new one replaces the old one. False for
@@ -319,6 +320,10 @@ type Credential struct {
 	// Issuer-provided card styling, resolved to the current locale. Nil when
 	// nothing is known.
 	Display *CredentialDisplay `json:"display,omitempty"`
+	// Whether the scheme no longer issues this credential type, because it or its
+	// issuer is deprecated. The credential can still be disclosed, but not obtained
+	// again.
+	Deprecated bool `json:"deprecated"`
 }
 
 // CredentialDisplay is the issuer-provided card styling for a credential:
@@ -472,6 +477,7 @@ type SelectableCredentialInstance struct {
 	// Whether or not revocation is supported for this credential.
 	RevocationSupported bool `json:"revocation_supported"`
 	// URL at which this credential can be issued (if any), resolved to the current locale.
+	// Nil when the credential type is Deprecated.
 	IssueURL *string `json:"issue_url"`
 	// Whether the scheme allows only one credential of this type in the wallet
 	// (ShouldBeSingleton): issuing a new one replaces the old one. False for
@@ -485,6 +491,10 @@ type SelectableCredentialInstance struct {
 	Usable bool `json:"usable"`
 	// Why the card cannot be shared; empty when Usable.
 	UnusableReason UnusableReason `json:"unusable_reason"`
+	// Whether the scheme no longer issues this credential type, because it or its
+	// issuer is deprecated. The credential can still be disclosed, but not obtained
+	// again.
+	Deprecated bool `json:"deprecated"`
 }
 
 // UnusableReason says why a candidate cannot be shared for a request.

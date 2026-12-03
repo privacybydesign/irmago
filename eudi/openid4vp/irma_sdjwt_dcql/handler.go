@@ -74,8 +74,14 @@ func (h *Handler) FindCandidates(query dcql.CredentialQuery) (*dcql.CredentialQu
 			result.OwnedCandidates = append(result.OwnedCandidates, instance)
 		}
 
-		// Build obtainable descriptor for this VCT
+		// Build obtainable descriptor for this VCT, unless the scheme no longer
+		// issues it. IRMA sessions leave such types out too (addCredSuggestion);
+		// without any option left, the app tells the user the request cannot be
+		// completed.
 		credTypeId := irma.NewCredentialTypeIdentifier(vct)
+		if h.config.CredentialTypeDeprecated(credTypeId) {
+			continue
+		}
 		descriptor, err := h.buildCredentialDescriptor(credTypeId, query)
 		if err != nil {
 			// If the credential type is not in the configuration, we skip it
@@ -302,8 +308,12 @@ func (h *Handler) buildSelectableInstance(candidate sdJwtVcCredCandidate, query 
 		Format:                      clientmodels.Format_SdJwtVc,
 		BatchInstanceCountRemaining: &remainingCount,
 		Attributes:                  attributes,
-		IssueURL:                    clientmodels.ResolvePtr(credType.IssueURL.ToClientmodels(), locale),
 		IsSingleton:                 credType.IsSingleton,
+		Deprecated:                  h.config.CredentialTypeDeprecated(credTypeId),
+	}
+	// The issue URL of a type that is no longer issued can outlive its issuer.
+	if !model.Deprecated {
+		model.IssueURL = clientmodels.ResolvePtr(credType.IssueURL.ToClientmodels(), locale)
 	}
 
 	if metadata.SignedOn != nil {

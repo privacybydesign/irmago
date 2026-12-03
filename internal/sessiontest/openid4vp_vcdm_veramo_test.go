@@ -29,6 +29,7 @@ func testSessionHandlerForOpenID4VPVcdm(t *testing.T) {
 	t.Run("type_values mismatch offers no VCDM candidate", testVcdmTypeValuesMismatchOffersNoCandidate)
 	t.Run("dc+sd-jwt query does not offer VCDM credential", testDcSdJwtQueryDoesNotOfferVcdmCredential)
 	t.Run("VCDM and SD-JWT VC disclosed in one request", testVcdmAndSdJwtVcInOneRequest)
+	t.Run("credential set options naming several queries", testOpenID4VPCredentialSetOptions)
 }
 
 func testDiscloseVcdmToVeramoVerifier(t *testing.T) {

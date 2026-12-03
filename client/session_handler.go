@@ -248,6 +248,7 @@ func findCredential(credentials []*clientmodels.Credential, hash string) *client
 					RevocationSupported:         c.RevocationSupported,
 					IssueURL:                    c.IssueURL,
 					IsSingleton:                 c.IsSingleton,
+					Deprecated:                  c.Deprecated,
 				}
 			}
 		}

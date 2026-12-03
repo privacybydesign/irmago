@@ -30,6 +30,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DisclosurePlan.disclosure_choices_overview` and `issue_during_disclosure`, with `DisclosurePickOne`, `DisclosureBundle`, `ObtainableBundle`, `IssuanceStep` and `IssuanceBundle`; the plan's `choices` replace them, and `issued_credential_ids` and `wrong_credential_issued` are on the plan itself.
 - `SessionPermissionInteractionPayload.disclosure_choices` and `DisclosureDisconSelection`, replaced by `choices`.
 
+## [1.7.0] - 2026-12-02
+### Added
+- `Credential` and `SelectableCredentialInstance` in `clientmodels` tell the app whether the scheme still issues the credential type: `deprecated` is true when the type or its issuer has a `DeprecatedSince` that has passed. The Yivi app can then say that such a credential cannot be renewed, without reading the scheme itself. `Configuration.CredentialTypeDeprecated` holds the rule, which IRMA disclosures already applied.
+
+### Changed
+- The client no longer offers credential types that the scheme no longer issues. Their `issue_url` is empty in the client models, the credential store leaves them out, and OpenID4VP requests no longer offer them to obtain, as IRMA requests already did not. Such a type can keep an issue URL whose issuer is gone: iDIN's led to a certificate warning or a 404. A credential the user holds can still be disclosed. Activity log entries (`LogCredential`) are unchanged and still carry the issue URL.
+- Usage reporting sends one report per day by default instead of one per 5 minutes, so the Yivi Portal learns on which day sessions took place but not at what time. Reports are now sealed only at the end of an interval, and intervals end on multiples of their length in UTC: midnight for the default of a day, the whole hour for an hour. Before, a server that had been quiet for a while sealed its report within 10 seconds of the next session, which showed the Portal almost to the second when that session ended. `--usage-reporting-interval` now accepts up to `24h` (was `6h`). Counts stay in memory until their interval is sealed: a clean stop still sends them in the final report, but a server that is killed loses up to a day of counts at the default. The Portal shows a day's usage after midnight UTC.
+- Update Go dependencies to their latest releases: `github.com/bwesterb/go-atum` 1.1.6 → 1.1.7, `github.com/go-co-op/gocron/v2` 2.23.0 → 2.23.2, `golang.org/x/crypto` 0.57.0 → 0.59.0, `golang.org/x/sync` 0.23.0 → 0.25.0, `golang.org/x/term` 0.46.0 → 0.48.0 and `golang.org/x/text` 0.42.0 → 0.44.0
+
+## [1.6.1] - 2026-11-24
+### Added
+- Requestors in a requestor scheme can state where end users reach their support: the optional fields `support_email` and `support_url` in `requestors.json`, on `RequestorInfo` as `SupportEmail` and `SupportURL`. They are part of the `Configuration` the Yivi app receives, so it can put a user through to the organisation instead of to Yivi support. The values are not validated when parsing, so a mistake in one of them cannot disable the scheme. Earlier versions ignore the fields
+
+### Changed
+- Update Go dependencies to their latest releases, among them `github.com/lestrrat-go/jwx/v4` 4.4.0 → 4.6.0, `github.com/go-chi/chi/v5` 5.3.0 → 5.5.0, `github.com/sirupsen/logrus` 1.9.4 → 1.10.2, `go.etcd.io/bbolt` 1.4.3 → 1.5.0 and `golang.org/x/crypto` 0.55.0 → 0.57.0
+
+### Fixed
+- An OpenID4VP request whose DCQL `credential_sets` option names several credential queries, such as `"options": [["pid", "enrolment"]]`, no longer fails with "not supported at the moment". Such an option asks for those credentials together (OpenID4VP 1.0 § 6.2): the wallet offers a bundle per combination of the credentials it holds, and when the option is incomplete, asks to obtain only the credentials it is missing. An incomplete option in an optional set never forces issuance. Two queries of one option that ask the same claims of the same credential type are refused with a clear error rather than answered under one query id.
+
+### Internal
+- Storage regression snapshot for v1.5.0 (`testdata/storage_regression/v1.5.0/`), verified by `TestClientStorageRegressionV1_5_0`. It is the first snapshot that holds SD-JWT-secured VCDM credentials: the fixture generator now issues a VCDM credential, a VCDM credential revoked through a Bitstring Status List, and an Open Badges credential with claim images, discloses two of them to the veramo verifier and removes a fourth. It also issues a PID mdoc with a Token Status List entry per instance, served as a CWT, and revokes it, so the snapshot holds mdoc status references and a cached CWT Status List Token; the test checks both in the stored database. The test discloses the stored VCDM credential again, so its stored holder key is checked, and finds the Open Badge by a `type_values` query whose context can no longer be fetched. The shared check that a reloaded client still works now also issues and discloses a fresh VCDM credential, for every snapshot version.
+
+## [1.6.0] - 2026-11-11
+### Added
+- Usage reports carry, per row, the `host` the Yivi app connected to: the host a session request asked for, or else the host of the server's URL. The Yivi Portal can thus tell per hostname whether a Trusted Verifier's usage is reported, also when one server runs sessions under the hostnames of several Trusted Verifiers. The field is optional and the report schema stays 1, so a Portal that does not know it ignores it.
+- A release carries a `SHA256SUMS` file for its `yivi` binaries, and a signed build provenance attestation per binary. Check a download with `sha256sum --check --ignore-missing SHA256SUMS` and `gh attestation verify <binary> --repo privacybydesign/irmago`.
+### Changed
+- Usage reporting no longer skips an interval without sessions. The interval stays open, so the reports of a run cover its time without holes, and is sent as an empty report after at most an hour (or the configured interval, if longer). Reports carry this heartbeat as the new optional `heartbeat_seconds` field, so the Yivi Portal can tell a quiet server from one that stopped reporting and show the gap. The report schema stays 1: a Portal that does not know the field ignores it.
+- The container image of a release is now tagged without the `v` prefix (`ghcr.io/privacybydesign/yivi:X.Y.Z` instead of `:vX.Y.Z`), and images are no longer tagged with the commit SHA. `:edge`, `:latest` and the tags of earlier releases stay as they are. Images are only pushed after passing a vulnerability scan.
+### Fixed
+- The IRMA server no longer parses and validates an issuer private key from disk for every credential in an issuance session. For non-demo schemes this validation includes safe prime checks, which made starting and completing issuance sessions with many credentials exceed the server's 4 second request timeout on CPU-limited deployments, resulting in a `503 Service Unavailable`. Parsed keys are now cached per file and reused as long as the file's modification time and size are unchanged, so keys added, replaced or removed on disk are still picked up without a restart.
+- The error for a private key whose filename has a different counter than the key itself now shows that counter instead of a memory address
+- Usage reporting now sends its reports to `https://api.yivi.app/usage/v1/directory` by default. The default in 1.5.0, `https://portal.yivi.app/usage/v1/directory`, serves the Portal's web app instead of its API, so a server on 1.5.0 that does not set `--usage-reporting-portal-url` never delivers a report.
+### Security
+- Go is updated to 1.27.4 (`go.mod` and the Docker images), which fixes "HTTP/1 server crash due to MaxBytesReader header race in net/http" ([GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859))
+- The wallet only encrypts with JWE algorithms on an explicit allow-list, in OpenID4VP authorization responses (`direct_post.jwt`, `dc_api.jwt`) and OpenID4VCI credential requests. Key management: `ECDH-ES`, `ECDH-ES+A128KW`/`A192KW`/`A256KW` and `RSA-OAEP-256`/`384`/`512`; a verifier or issuer key with any other `alg`, such as `RSA1_5`, `RSA-OAEP` (SHA-1), a symmetric or password-based algorithm or HPKE, is skipped. Content encryption: the AES-GCM and AES-CBC-HMAC algorithms of RFC 7518. Previously any algorithm jwx implements was used.
+- An encrypted OpenID4VCI credential request is now encrypted with the content encryption algorithm chosen from the issuer's `enc_values_supported`. It was chosen but not passed on, so jwx's default was used.
+- The EUDI SQLCipher database pins its encryption parameters (`cipher_compatibility = 4`: 4096-byte pages, HMAC-SHA512, PBKDF2-HMAC-SHA512) instead of relying on the defaults of the linked SQLCipher. These are SQLCipher 4's defaults, so existing databases open unchanged. An encrypted database is no longer opened when the linked library is plain SQLite, which ignores the key and would store the database unencrypted, or SQLCipher 3, which ignores the pinned parameters.
+- The wallet always uses PKCE with `S256` in the OpenID4VCI authorization code flow. It used PKCE only when the authorization server listed `code_challenge_methods_supported`, and fell back to `plain` when that was all the server listed. Now an authorization server that lists no methods still gets `S256`, and one that lists methods without `S256` is refused
+
+### Internal
+- Status checks run CodeQL (security-extended queries) on the Go code and the workflow files, through the organisation's shared workflow, and the weekly run re-analyses with the latest queries
+
 ## [1.5.0] - 2026-11-03
 ### Added
 - SD-JWT-secured W3C VCDM 2.0 credentials (VC-JOSE-COSE §3.2), under the `vc+sd-jwt` format id and JWS `typ`. `dc+sd-jwt` stays IETF SD-JWT VC only: a VCDM credential or configuration under it is refused.
@@ -993,7 +1036,10 @@ This release contains several large new features. In particular, the shoulder su
 - Combined issuance-disclosure requests with two schemes one of which has a keyshare server now work as expected
 - Various other bugfixes
 
-[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/privacybydesign/irmago/compare/v1.6.1...v1.7.0
+[1.6.1]: https://github.com/privacybydesign/irmago/compare/v1.6.0...v1.6.1
+[1.6.0]: https://github.com/privacybydesign/irmago/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/privacybydesign/irmago/compare/v1.4.3...v1.5.0
 [1.4.3]: https://github.com/privacybydesign/irmago/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/privacybydesign/irmago/compare/v1.4.1...v1.4.2
