@@ -80,10 +80,11 @@ const (
 	ReadTimeout  = 2 * time.Second
 	WriteTimeout = 2 * ReadTimeout
 
-	// DefaultMaxNextSessionTimeout is the default upper bound in seconds on
-	// Configuration.MaxNextSessionTimeout. Kept below the 20 second deadline the IRMA app
-	// applies to a request of its own (responseDeadline in transport.go)
-	DefaultMaxNextSessionTimeout = 15
+	// DefaultMaxNextSessionTimeout is the default for Configuration.MaxNextSessionTimeout, in
+	// seconds. It equals WriteTimeout, so servers that do not raise it behave as before. Raising
+	// it above 15 gains nothing: the IRMA app gives up on a request of its own after 20 seconds
+	// (responseDeadline in transport.go).
+	DefaultMaxNextSessionTimeout = int(WriteTimeout / time.Second)
 )
 
 var PostSizeLimit int64 = 10 << 20 // 10 MB
