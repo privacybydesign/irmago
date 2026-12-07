@@ -126,6 +126,8 @@ jobs:
       # The replace is the whole point: without it the suite runs against the
       # released irmago that longfellow-go's go.mod pins, and proves nothing
       # about this commit. It is made here and never committed anywhere.
+      # The tidy brings this irmago's go directive and dependency versions into
+      # longfellow-go's go.mod; without it the build stops at "updates to go.mod needed".
       - name: Point longfellow-go at this irmago
         run: |
           docker run --rm \
@@ -133,7 +135,7 @@ jobs:
             -v "${PWD}/irmago:/work/irmago" \
             -w /work/longfellow-go \
             longfellow-build:${{ steps.key.outputs.value }} \
-            go mod edit -replace github.com/privacybydesign/irmago=../irmago
+            sh -c 'go mod edit -replace github.com/privacybydesign/irmago=../irmago && go mod tidy'
           grep irmago longfellow-go/go.mod
 
       # LONGFELLOW_STRICT turns a missing circuit directory into a failure.
