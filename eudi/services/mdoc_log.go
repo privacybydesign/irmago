@@ -102,7 +102,7 @@ func MdocCredentialImage(store storage.Storage, batch *models.MdocBatch, locale 
 		return nil
 	}
 	return LoadResolvedLogo(
-		store.FileSystem().Credentials().LogoManager(),
+		store.FileSystem().Credentials().ImageManager(),
 		MdocCredentialLogoURIsByLanguage(metadata.Display),
 		locale,
 	)
@@ -115,7 +115,7 @@ func MdocIssuerTrustedParty(store storage.Storage, batch *models.MdocBatch, loca
 		Id:   batch.CredentialIssuer,
 		Name: clientmodels.Resolve(MdocIssuerNamesByLanguage(MdocIssuerDisplays(batch)), locale),
 		Image: LoadResolvedLogo(
-			store.FileSystem().Issuers().LogoManager(),
+			store.FileSystem().Issuers().ImageManager(),
 			MdocIssuerLogoURIsByLanguage(MdocIssuerDisplays(batch)),
 			locale,
 		),

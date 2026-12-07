@@ -82,7 +82,7 @@ type MdocInstanceSelector struct {
 // # Why package scope
 //
 // A selector is built per session: each transport's handler constructs its own
-// over a fresh store — mdoc_dcql.NewMdocDcqlHandler today, the ISO 18013-5
+// over a fresh store — mdoc_dcql.New today, the ISO 18013-5
 // transports as they land. State
 // held per selector would be invisible to precisely the other session it exists
 // to be visible to.

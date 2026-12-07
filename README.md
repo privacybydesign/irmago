@@ -111,7 +111,7 @@ You can verify the installation by running:
 
     Installing SQLCipher for Windows can be done in 2 steps:
     - Install MSYS2 via https://github.com/msys2/msys2-installer/, make sure the install path is `C:\msys64\`
-    - Add the path `C:\msys64\user\bin` to your PATH environment variable
+    - Add the path `C:\msys64\usr\bin` to your PATH environment variable
     - Install SQLCipher using `pacman`:  `pacman -S mingw-w64-x86_64-sqlcipher`
     - Verify installation by running `sqlcipher` in a new CMD/PowerShell windows
 
@@ -155,6 +155,13 @@ In case you want to use `v0.12.6` or lower, then you should build it yourself.
 You can find pre-compiled binaries of the `yivi` command line tool on the [GitHub release page](https://github.com/privacybydesign/irmago/releases).
 We recommend you to use the [latest release](https://github.com/privacybydesign/irmago/releases/latest).
 
+To check that a downloaded binary is the one our release workflow built, compare it with the `SHA256SUMS` file on the release and verify its build provenance attestation with the [GitHub CLI](https://cli.github.com/):
+
+    sha256sum --check --ignore-missing SHA256SUMS
+    gh attestation verify yivi-linux-amd64 --repo privacybydesign/irmago
+
+Releases before the one that introduced these have neither.
+
 ## Running the unit tests
 
 Some of the unit tests connect to locally running external services: PostgreSQL, MySQL, Microsoft SQL Server, an SMTP server on port 1025, and the EUDI containers the `test` service declares as dependencies (the OpenID4VP verifiers, the status-list agent and the TLS proxy). These need to be up and running before these tests can be executed. This can be done using `docker-compose`, which starts them for you — see the `test` service's `depends_on` in `docker-compose.yml` for the authoritative list.
@@ -177,7 +184,7 @@ When the databases and MailHog are running, the tests can be run using:
 ### Trusting the test TLS certificate
 
 Some EUDI tests reach the veramo issuer and the EUDI Python PID issuer through the
-`tls_proxy` service over HTTPS on ports 8443–8445. Their certificate is the self-signed
+`tls_proxy` service over HTTPS on ports 8443–8444. Their certificate is the self-signed
 `testdata/configurations/certs/localhost.crt`, so a `go test` run on the host must trust
 it: that directory's README gives the Linux command, and on macOS or Windows it has to go
 into the platform's own trust store. Without it these tests fail on

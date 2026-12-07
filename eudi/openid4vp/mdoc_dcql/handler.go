@@ -1,6 +1,6 @@
 // Package mdoc_dcql implements a DcqlCredentialQueryHandler for mso_mdoc
 // credentials stored in the wallet's mdoc tables (issued via OpenID4VCI),
-// mirroring eudi_sdjwt_dcql for the mdoc format. It reads models.MdocBatch
+// mirroring sdjwt_dcql for the mdoc format. It reads models.MdocBatch
 // through db.MdocStore and nothing of the SD-JWT storage.
 package mdoc_dcql
 
@@ -31,7 +31,7 @@ import (
 // software all the way down; an implementation backed by a WSCA/HSM or by
 // StrongBox / TrustZone / the Secure Enclave returns a mdoc.DeviceSigner built
 // on a platform key handle instead (mdoc.DeviceSignerFromSigner), and nothing
-// here changes. This mirrors sdjwt.KeyBinder, which eudi_sdjwt_dcql is handed
+// here changes. This mirrors sdjwt.KeyBinder, which sdjwt_dcql is handed
 // for the same reason -- and which is why that handler never touches key
 // material either.
 //
@@ -42,47 +42,70 @@ type DeviceKeyBinder interface {
 	SignerForDeviceKey(deviceKey *ecdsa.PublicKey) (stdmdoc.DeviceSigner, error)
 }
 
-// MdocDcqlHandler implements dcql.DcqlCredentialQueryHandler for mso_mdoc
+// RevocationChecker applies the revocation policy to an instance's stored
+// status, mirroring sdjwt_dcql.RevocationChecker: the disclosure planner depends
+// only on this narrow verb, keeping the status list mechanics out of this
+// package (see services.RevocationService).
+type RevocationChecker interface {
+	IsStoredStatusRevoked(status uint8) bool
+}
+
+// Handler implements dcql.DcqlCredentialQueryHandler for mso_mdoc
 // credentials stored in the eudi storage (SQLite).
-type MdocDcqlHandler struct {
+type Handler struct {
 	storage       storage.Storage
 	store         db.MdocStore
 	instances     *services.MdocInstanceSelector
 	deviceKeys    DeviceKeyBinder
 	currentLocale *clientmodels.CurrentLocale
+
+	// revocation determines a candidate's Revoked flag. Nil disables the check
+	// (candidates are then never flagged revoked).
+	revocation RevocationChecker
 }
 
-// NewMdocDcqlHandler creates a new handler.
+// New creates a new handler.
+//
+// store is the mdoc credential store this handler reads batches and instances
+// from -- pass the same db.MdocStore instance the caller already built for
+// revocation/status tracking (e.g. db.NewMdocStore(eudiStorage.Db())) rather
+// than a second one over the same database.
 //
 // deviceKeys signs the DeviceAuthentication of every presentation this handler
 // prepares. Pass services.NewMdocDeviceKeyBinder(db.NewMdocDeviceKeyStore(
 // eudiStorage.Db())) for the default software, storage-backed signer, or a
 // hardware-backed implementation to keep the device private key out of process.
-func NewMdocDcqlHandler(
+//
+// revocation sets the Revoked flag on candidates and log entries; pass the
+// wallet's services.RevocationService, or nil to never flag anything revoked.
+func New(
 	eudiStorage storage.Storage,
+	store db.MdocStore,
 	currentLocale *clientmodels.CurrentLocale,
 	deviceKeys DeviceKeyBinder,
-) *MdocDcqlHandler {
-	return &MdocDcqlHandler{
+	revocation RevocationChecker,
+) *Handler {
+	return &Handler{
 		storage:       eudiStorage,
-		store:         db.NewMdocStore(eudiStorage.Db()),
-		instances:     services.NewMdocInstanceSelector(db.NewMdocStore(eudiStorage.Db())),
+		store:         store,
+		instances:     services.NewMdocInstanceSelector(store),
 		deviceKeys:    deviceKeys,
 		currentLocale: currentLocale,
+		revocation:    revocation,
 	}
 }
 
-var _ dcql.DcqlCredentialQueryHandler = (*MdocDcqlHandler)(nil)
+var _ dcql.DcqlCredentialQueryHandler = (*Handler)(nil)
 
 // CanHandleCredentialQuery returns true for any query requesting the
 // "mso_mdoc" format -- this package's only responsibility is that one
-// format, unlike eudi_sdjwt_dcql/irma_sdjwt_dcql which split SD-JWT-VC
+// format, unlike sdjwt_dcql/irma_sdjwt_dcql which split SD-JWT-VC
 // between two stores by vct shape.
-func (h *MdocDcqlHandler) CanHandleCredentialQuery(query dcql.CredentialQuery) bool {
+func (h *Handler) CanHandleCredentialQuery(query dcql.CredentialQuery) bool {
 	return query.Format == string(clientmodels.Format_MsoMdoc)
 }
 
-func (h *MdocDcqlHandler) FindCandidates(query dcql.CredentialQuery) (*dcql.CredentialQueryResult, error) {
+func (h *Handler) FindCandidates(query dcql.CredentialQuery) (*dcql.CredentialQueryResult, error) {
 	result := &dcql.CredentialQueryResult{}
 
 	docType := ""
@@ -93,7 +116,7 @@ func (h *MdocDcqlHandler) FindCandidates(query dcql.CredentialQuery) (*dcql.Cred
 		return nil, fmt.Errorf("mso_mdoc credential query %q has no doctype_value", query.Id)
 	}
 
-	// An absent claims member is refused for mso_mdoc, where eudi_sdjwt_dcql
+	// An absent claims member is refused for mso_mdoc, where sdjwt_dcql
 	// treats it as "no selectively disclosable claims requested" and still
 	// matches the credential.
 	//
@@ -149,6 +172,14 @@ func (h *MdocDcqlHandler) FindCandidates(query dcql.CredentialQuery) (*dcql.Cred
 			continue
 		}
 
+		// Revocation is per instance, like in sdjwt_dcql: each copy in a
+		// batch carries its own status list entry. The copy asked about is the
+		// one PrepareDisclosure will present.
+		instance, err := h.store.GetUnusedInstance(batch.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get unused instance for batch %s: %w", batch.ID, err)
+		}
+
 		signedAt := batch.SignedAt.Unix()
 		candidate := clientmodels.SelectableCredentialInstance{
 			CredentialId:                batch.DocType,
@@ -161,6 +192,8 @@ func (h *MdocDcqlHandler) FindCandidates(query dcql.CredentialQuery) (*dcql.Cred
 			ExpiryDate:                  batchExpiryUnix(batch),
 			IssuanceDate:                &signedAt,
 			Image:                       h.credentialImage(batch, locale),
+			Revoked:                     h.isRevoked(instance),
+			RevocationSupported:         instance.StatusListURI != nil,
 		}
 
 		result.OwnedCandidates = append(result.OwnedCandidates, &candidate)
@@ -171,7 +204,7 @@ func (h *MdocDcqlHandler) FindCandidates(query dcql.CredentialQuery) (*dcql.Cred
 	}
 
 	// When nothing is owned, emit a URL-less descriptor from the query itself so the
-	// user sees what's being requested. Unlike eudi_sdjwt_dcql there's no standardized
+	// user sees what's being requested. Unlike sdjwt_dcql there's no standardized
 	// online discovery document for an mdoc doctype to enrich this with, so it's built
 	// purely from the DCQL query's own claim paths.
 	if len(result.OwnedCandidates) == 0 {
@@ -184,7 +217,7 @@ func (h *MdocDcqlHandler) FindCandidates(query dcql.CredentialQuery) (*dcql.Cred
 // PrepareDisclosure builds a device-signed presentation per selection. The audience is the
 // value the presentation is bound to, which for a URL-invoked session is the verifier's
 // client identifier -- the value the OpenID4VP session transcript signs over.
-func (h *MdocDcqlHandler) PrepareDisclosure(selections []dcql.DisclosureSelection, nonce string, audience string) (*dcql.PreparedDisclosure, error) {
+func (h *Handler) PrepareDisclosure(selections []dcql.DisclosureSelection, nonce string, audience string) (*dcql.PreparedDisclosure, error) {
 	result := &dcql.PreparedDisclosure{}
 
 	// Reserved now, spent after the loop. See the Spend loop at the bottom.
@@ -269,7 +302,7 @@ func (h *MdocDcqlHandler) PrepareDisclosure(selections []dcql.DisclosureSelectio
 			Credentials: []string{base64.RawURLEncoding.EncodeToString(encoded)},
 		})
 
-		result.CredentialLogs = append(result.CredentialLogs, h.buildLogCredential(batch, sel.ClaimPaths, sel.Claims))
+		result.CredentialLogs = append(result.CredentialLogs, h.buildLogCredential(batch, instance, sel.ClaimPaths, sel.Claims))
 	}
 
 	// Last, when nothing further can fail. Spend documents the ordering
@@ -299,7 +332,7 @@ func (h *MdocDcqlHandler) PrepareDisclosure(selections []dcql.DisclosureSelectio
 // means the transport was reported without the origin that authenticates it,
 // which cannot produce a verifiable signature, so it fails here rather than
 // silently signing over "".
-func (h *MdocDcqlHandler) sessionTranscript(sel dcql.DisclosureSelection, nonce, audience string) (stdmdoc.SessionTranscript, error) {
+func (h *Handler) sessionTranscript(sel dcql.DisclosureSelection, nonce, audience string) (stdmdoc.SessionTranscript, error) {
 	if !sel.OverDcApi {
 		return newOpenID4VPSessionTranscript(audience, nonce, sel.ResponseUri, sel.ResponseEncryptionKeyThumbprint)
 	}
@@ -335,7 +368,7 @@ func mdocPathParts(path []any) (namespace, elementIdentifier string, err error) 
 }
 
 // selectClaims determines which claims to use for matching, mirroring
-// eudi_sdjwt_dcql.selectClaims. When claim_sets is present, tries each set in
+// sdjwt_dcql.selectClaims. When claim_sets is present, tries each set in
 // order and returns the claims from the first fully satisfiable set. Without
 // claim_sets, all claims must match. Returns nil if the credential doesn't
 // satisfy the query.
@@ -475,7 +508,7 @@ func buildAttributes(batch *models.MdocBatch, claims []dcql.Claim, locale string
 //
 // The requested value is stamped only where asked (withRequested): on the
 // permission screen a candidate exists because its value satisfied the
-// constraint, so the value it holds is the requested one, as eudi_sdjwt_dcql
+// constraint, so the value it holds is the requested one, as sdjwt_dcql
 // records it. A section header has no value to stamp.
 func stampRequestFacts(attrs []clientmodels.Attribute, claims []dcql.Claim, withRequested bool) []clientmodels.Attribute {
 	claimByRef := make(map[services.MdocElementRef]dcql.Claim, len(claims))
@@ -536,6 +569,7 @@ func unobtainableDescriptor(docType string, query dcql.CredentialQuery) *clientm
 	return &clientmodels.CredentialDescriptor{
 		CredentialId: docType,
 		Attributes:   attrs,
+		Format:       clientmodels.Format_MsoMdoc,
 	}
 }
 
@@ -550,20 +584,20 @@ func unobtainableClaimName(elementIdentifier string) *string {
 }
 
 // credentialImage loads the credential logo that resolves for the locale
-// from the batch's display metadata, mirroring eudi_sdjwt_dcql's identical
+// from the batch's display metadata, mirroring sdjwt_dcql's identical
 // helper.
-func (h *MdocDcqlHandler) credentialImage(batch *models.MdocBatch, locale string) *clientmodels.Image {
+func (h *Handler) credentialImage(batch *models.MdocBatch, locale string) *clientmodels.Image {
 	cm := services.MdocCredentialMetadata(batch)
 	if cm == nil {
 		return nil
 	}
-	logoManager := h.storage.FileSystem().Credentials().LogoManager()
+	logoManager := h.storage.FileSystem().Credentials().ImageManager()
 	return services.LoadResolvedLogo(logoManager, services.MdocCredentialLogoURIsByLanguage(cm.Display), locale)
 }
 
 // issuerTrustedParty builds a TrustedParty from the stored issuer display
-// metadata, mirroring eudi_sdjwt_dcql's identical helper.
-func (h *MdocDcqlHandler) issuerTrustedParty(batch *models.MdocBatch, locale string) clientmodels.TrustedParty {
+// metadata, mirroring sdjwt_dcql's identical helper.
+func (h *Handler) issuerTrustedParty(batch *models.MdocBatch, locale string) clientmodels.TrustedParty {
 	return clientmodels.TrustedParty{
 		Id:       batch.CredentialIssuer,
 		Name:     clientmodels.Resolve(services.MdocIssuerNamesByLanguage(services.MdocIssuerDisplays(batch)), locale),
@@ -573,10 +607,10 @@ func (h *MdocDcqlHandler) issuerTrustedParty(batch *models.MdocBatch, locale str
 }
 
 // issuerImage loads the issuer logo that resolves for the locale from the
-// batch's issuer display metadata, mirroring eudi_sdjwt_dcql's identical
+// batch's issuer display metadata, mirroring sdjwt_dcql's identical
 // helper.
-func (h *MdocDcqlHandler) issuerImage(batch *models.MdocBatch, locale string) *clientmodels.Image {
-	logoManager := h.storage.FileSystem().Issuers().LogoManager()
+func (h *Handler) issuerImage(batch *models.MdocBatch, locale string) *clientmodels.Image {
+	logoManager := h.storage.FileSystem().Issuers().ImageManager()
 	return services.LoadResolvedLogo(logoManager, services.MdocIssuerLogoURIsByLanguage(services.MdocIssuerDisplays(batch)), locale)
 }
 
@@ -617,6 +651,20 @@ func batchExpiryUnix(batch *models.MdocBatch) *int64 {
 // they agreed to.
 // Delegated so the org-iso-mdoc path records an identical entry for the same
 // credential -- see services.BuildMdocLogCredential for why that matters.
-func (h *MdocDcqlHandler) buildLogCredential(batch *models.MdocBatch, claimPaths [][]any, claims []dcql.Claim) clientmodels.LogCredential {
-	return services.BuildMdocLogCredential(h.storage, batch, claimPaths, claims, h.currentLocale.Get())
+func (h *Handler) buildLogCredential(
+	batch *models.MdocBatch,
+	instance *models.MdocBatchInstance,
+	claimPaths [][]any,
+	claims []dcql.Claim,
+) clientmodels.LogCredential {
+	cred := services.BuildMdocLogCredential(h.storage, batch, claimPaths, claims, h.currentLocale.Get())
+	// Read off the presented instance, the same way FindCandidates reports them on
+	// the plan, so the log shows afterwards that what was shared had been revoked.
+	cred.Revoked = h.isRevoked(instance)
+	cred.RevocationSupported = instance.StatusListURI != nil
+	return cred
+}
+
+func (h *Handler) isRevoked(instance *models.MdocBatchInstance) bool {
+	return h.revocation != nil && h.revocation.IsStoredStatusRevoked(instance.LastKnownStatus)
 }

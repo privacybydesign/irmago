@@ -403,8 +403,8 @@ func newEnv(t *testing.T, batchSize uint) *env {
 		// The same handler the OpenID4VP path searches with, over the same
 		// storage, wired as client.New wires it.
 		queries: dcql.NewDcqlHandler([]dcql.DcqlCredentialQueryHandler{
-			mdoc_dcql.NewMdocDcqlHandler(eudiStorage, clientmodels.NewCurrentLocale("en"),
-				services.NewMdocDeviceKeyBinder(keyStore)),
+			mdoc_dcql.New(eudiStorage, store, clientmodels.NewCurrentLocale("en"),
+				services.NewMdocDeviceKeyBinder(keyStore), nil),
 		}),
 		instances: services.NewMdocInstanceSelector(store),
 		consent:   &consent{},

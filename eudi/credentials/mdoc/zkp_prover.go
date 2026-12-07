@@ -11,6 +11,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/privacybydesign/irmago/eudi/credentials/mdoc/zk"
+	"github.com/privacybydesign/irmago/eudi/utils"
 )
 
 // ============================================================
@@ -381,11 +382,11 @@ func zkAttributesOfSigned(signed map[string][]ZkSignedItem) []zk.Attribute {
 
 // issuerChain parses the certificate chain out of the document's issuerAuth.
 func issuerChain(document MDoc) ([]*x509.Certificate, error) {
-	message, err := decodeCoseSign1(document.IssuerSigned.IssuerAuth)
+	message, err := utils.DecodeSign1(document.IssuerSigned.IssuerAuth)
 	if err != nil {
 		return nil, fmt.Errorf("decode issuerAuth of %s: %w", document.DocType, err)
 	}
-	return certificatesFromX5Chain(message.Headers.Unprotected, "issuerAuth")
+	return utils.UnprotectedX5Chain(message)
 }
 
 // issuerKeyCoordinates renders the leaf certificate's P-256 public key the way

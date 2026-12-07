@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/privacybydesign/irmago/common/clientmodels"
 	"github.com/privacybydesign/irmago/eudi/openid4vp/dcql"
@@ -29,7 +30,8 @@ func TestDcqlCandidateSelection(t *testing.T) {
 	t.Run("credential set two options same purpose", testCredentialSetTwoOptionsSamePurpose)
 	t.Run("credential set two options multiple claims single candidate each", testCredentialSetTwoOptionsMultipleClaimsSingleCandidateEach)
 	t.Run("credential set two options multiple claims multiple candidates", testCredentialSetTwoOptionsMultipleClaimsMultipleCandidates)
-	t.Run("multiple credential queries in option is unsupported", testMultipleCredentialQueriesInOptionIsUnsupported)
+	t.Run("multiple credential queries in option are one bundle", testMultipleCredentialQueriesInOptionAreOneBundle)
+	t.Run("multiple credential queries in option issue only what is missing", testMultipleCredentialQueriesInOptionIssueOnlyWhatIsMissing)
 	t.Run("invalid format returns error", testInvalidFormatReturnsError)
 	t.Run("satisfiable predefined value", testSatisfiablePredefinedValue)
 	t.Run("unsatisfiable predefined value", testUnsatisfiablePredefinedValue)
@@ -41,6 +43,108 @@ func TestDcqlCandidateSelection(t *testing.T) {
 	t.Run("claim sets not satisfiable", testClaimSetsNotSatisfiable)
 	t.Run("non-required credential set", testNonRequiredCredentialSet)
 	t.Run("empty claim path does not panic", testEmptyClaimPathDoesNotPanic)
+}
+
+// A credential type the scheme no longer issues can keep the issue URL of an
+// issuer that is gone. IRMA sessions don't offer such a type to obtain
+// (addCredSuggestion); OpenID4VP requests must not either.
+func TestDcqlDeprecatedCredentialTypes(t *testing.T) {
+	t.Run("not offered to obtain", testDeprecatedTypeNotOfferedToObtain)
+	t.Run("left out of a credential set, the other option stays", testDeprecatedTypeLeftOutOfCredentialSet)
+	t.Run("deprecated issuer", testDeprecatedIssuerNotOfferedToObtain)
+	t.Run("held credential can still be disclosed", testHeldDeprecatedCredentialIsDisclosable)
+}
+
+const emailQuery = `{
+	"credentials": [{
+		"id": "q1",
+		"format": "dc+sd-jwt",
+		"meta": { "vct_values": ["test.test.email"] },
+		"claims": [{ "path": ["email"] }]
+	}]
+}`
+
+func deprecate(conf *irma.Configuration, credType string) {
+	conf.CredentialTypes[irma.NewCredentialTypeIdentifier(credType)].DeprecatedSince =
+		irma.Timestamp(time.Now().Add(-24 * time.Hour))
+}
+
+func testDeprecatedTypeNotOfferedToObtain(t *testing.T) {
+	h, _, conf := createTestDcqlHandlerWithConfiguration(t)
+	deprecate(conf, "test.test.email")
+
+	plan := buildPlan(t, h, emailQuery)
+
+	requireNothingToShareOrObtain(t, plan)
+}
+
+// requireNothingToShareOrObtain checks that the plan is a single required choice
+// without any options, as for a type that is not in the scheme at all. The app
+// shows that as a request that cannot be completed.
+func requireNothingToShareOrObtain(t *testing.T, plan *clientmodels.DisclosurePlan) {
+	t.Helper()
+	assert.Nil(t, plan.IssueDuringDisclosure)
+	require.Len(t, plan.DisclosureChoicesOverview, 1)
+	choice := plan.DisclosureChoicesOverview[0]
+	assert.False(t, choice.Optional)
+	assert.Empty(t, choice.OwnedOptions)
+	assert.Empty(t, choice.ObtainableOptions)
+}
+
+func testDeprecatedTypeLeftOutOfCredentialSet(t *testing.T) {
+	h, _, conf := createTestDcqlHandlerWithConfiguration(t)
+	deprecate(conf, "test.test.email")
+
+	plan := buildPlan(t, h, `{
+		"credentials": [
+			{
+				"id": "q1",
+				"format": "dc+sd-jwt",
+				"meta": { "vct_values": ["test.test.email"] },
+				"claims": [{ "path": ["email"] }]
+			},
+			{
+				"id": "q2",
+				"format": "dc+sd-jwt",
+				"meta": { "vct_values": ["test.test.mijnirma"] },
+				"claims": [{ "path": ["email"] }]
+			}
+		],
+		"credential_sets": [
+			{ "options": [["q1"], ["q2"]] }
+		]
+	}`)
+
+	requireUnsatisfiable(t, plan, 1)
+	options := plan.IssueDuringDisclosure.Steps[0].Options
+	require.Len(t, options[0].Credentials, 1)
+	assert.Equal(t, "test.test.mijnirma", options[0].Credentials[0].CredentialId)
+}
+
+func testDeprecatedIssuerNotOfferedToObtain(t *testing.T) {
+	h, _, conf := createTestDcqlHandlerWithConfiguration(t)
+	issuer := conf.CredentialTypes[irma.NewCredentialTypeIdentifier("test.test.email")].IssuerIdentifier()
+	conf.Issuers[issuer].DeprecatedSince = irma.Timestamp(time.Now().Add(-24 * time.Hour))
+
+	plan := buildPlan(t, h, emailQuery)
+
+	requireNothingToShareOrObtain(t, plan)
+}
+
+func testHeldDeprecatedCredentialIsDisclosable(t *testing.T) {
+	h, s, conf := createTestDcqlHandlerWithConfiguration(t)
+	info := storeTestCred(t, s, "test.test.email", map[string]string{"email": "a@t.com"})
+	issueURL := irma.TranslatedString{"en": "https://issuer.example.com", "nl": "https://issuer.example.com"}
+	conf.CredentialTypes[irma.NewCredentialTypeIdentifier("test.test.email")].IssueURL = &issueURL
+	deprecate(conf, "test.test.email")
+
+	plan := buildPlan(t, h, emailQuery)
+
+	requireSatisfiable(t, plan, expectPickOne{owned: 1, obtainable: 0})
+	cred := plan.DisclosureChoicesOverview[0].OwnedOptions[0].Credentials[0]
+	assert.Equal(t, info.Hash, cred.Hash)
+	assert.True(t, cred.Deprecated)
+	assert.Nil(t, cred.IssueURL, "the issue URL of a type that is no longer issued can outlive its issuer")
 }
 
 func testSatisfiableSingleCredentialSingleOption(t *testing.T) {
@@ -335,35 +439,56 @@ func testCredentialSetTwoOptionsMultipleClaimsMultipleCandidates(t *testing.T) {
 	requireSatisfiable(t, plan, expectPickOne{owned: 3, obtainable: 2})
 }
 
-func testMultipleCredentialQueriesInOptionIsUnsupported(t *testing.T) {
+// multiQueryOptionQuery asks for an email and a login credential, together, as
+// one credential set option.
+const multiQueryOptionQuery = `{
+	"credentials": [
+		{
+			"id": "q1",
+			"format": "dc+sd-jwt",
+			"meta": { "vct_values": ["test.test.email"] },
+			"claims": [{ "path": ["email"] }]
+		},
+		{
+			"id": "q2",
+			"format": "dc+sd-jwt",
+			"meta": { "vct_values": ["test.test.mijnirma"] },
+			"claims": [{ "path": ["email"] }]
+		}
+	],
+	"credential_sets": [
+		{ "options": [["q1", "q2"]] }
+	]
+}`
+
+func testMultipleCredentialQueriesInOptionAreOneBundle(t *testing.T) {
+	h, s := createTestDcqlHandler(t)
+	emailInfo := storeTestCred(t, s, "test.test.email", map[string]string{"email": "a@t.com", "domain": "t.com"})
+	loginInfo := storeTestCred(t, s, "test.test.mijnirma", map[string]string{"email": "c@t.com"})
+
+	plan := buildPlan(t, h, multiQueryOptionQuery)
+
+	require.Nil(t, plan.IssueDuringDisclosure)
+	require.Len(t, plan.DisclosureChoicesOverview, 1)
+	owned := plan.DisclosureChoicesOverview[0].OwnedOptions
+	require.Len(t, owned, 1, "both credentials answer the option together")
+	require.Len(t, owned[0].Credentials, 2)
+	assert.Equal(t, emailInfo.Hash, owned[0].Credentials[0].Hash)
+	assert.Equal(t, loginInfo.Hash, owned[0].Credentials[1].Hash)
+}
+
+func testMultipleCredentialQueriesInOptionIssueOnlyWhatIsMissing(t *testing.T) {
 	h, s := createTestDcqlHandler(t)
 	storeTestCred(t, s, "test.test.email", map[string]string{"email": "a@t.com", "domain": "t.com"})
 
-	query := parseDcqlQuery(t, `{
-		"credentials": [
-			{
-				"id": "q1",
-				"format": "dc+sd-jwt",
-				"meta": { "vct_values": ["test.test.email"] },
-				"claims": [{ "path": ["email"] }]
-			},
-			{
-				"id": "q2",
-				"format": "dc+sd-jwt",
-				"meta": { "vct_values": ["test.test.mijnirma"] },
-				"claims": [{ "path": ["email"] }]
-			}
-		],
-		"credential_sets": [
-			{ "options": [["q1", "q2"]] }
-		]
-	}`)
+	plan := buildPlan(t, h, multiQueryOptionQuery)
 
-	result, err := h.FindCandidates(query)
-	require.NoError(t, err)
-	_, _, err = h.BuildDisclosurePlan(query, result, nil, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not supported")
+	require.NotNil(t, plan.IssueDuringDisclosure)
+	require.Len(t, plan.IssueDuringDisclosure.Steps, 1)
+	options := plan.IssueDuringDisclosure.Steps[0].Options
+	require.Len(t, options, 1)
+	require.Len(t, options[0].Credentials, 1, "the email credential the user holds is not asked for again")
+	assert.Equal(t, "test.test.mijnirma", options[0].Credentials[0].CredentialId)
 }
 
 func testInvalidFormatReturnsError(t *testing.T) {
@@ -673,6 +798,14 @@ func ownedByHash(po clientmodels.DisclosurePickOne) map[string]*clientmodels.Sel
 
 func createTestDcqlHandler(t *testing.T) (*dcql.DcqlHandler, *irmaclient.InMemorySdJwtVcStorage) {
 	t.Helper()
+	h, storage, _ := createTestDcqlHandlerWithConfiguration(t)
+	return h, storage
+}
+
+// createTestDcqlHandlerWithConfiguration also returns the configuration the
+// handler reads, so a test can change the scheme, e.g. deprecate a type.
+func createTestDcqlHandlerWithConfiguration(t *testing.T) (*dcql.DcqlHandler, *irmaclient.InMemorySdJwtVcStorage, *irma.Configuration) {
+	t.Helper()
 	testdataPath := test.FindTestdataFolder(t)
 	conf, err := irma.NewConfiguration(
 		filepath.Join(t.TempDir(), "irma_configuration"),
@@ -685,8 +818,8 @@ func createTestDcqlHandler(t *testing.T) (*dcql.DcqlHandler, *irmaclient.InMemor
 	require.NoError(t, err)
 	keyBinder := sdjwt.NewDefaultKeyBinderWithInMemoryStorage()
 	return dcql.NewDcqlHandler([]dcql.DcqlCredentialQueryHandler{
-		irma_sdjwt_dcql.NewIrmaSdJwtVcDcqlHandler(storage, conf, keyBinder, nil),
-	}), storage
+		irma_sdjwt_dcql.New(storage, conf, keyBinder, nil),
+	}), storage, conf
 }
 
 func storeTestCred(t *testing.T, storage *irmaclient.InMemorySdJwtVcStorage, vct string, claims map[string]string) irmaclient.SdJwtVcBatchMetadata {

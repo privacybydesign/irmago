@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/privacybydesign/irmago/eudi/utils"
 	cose "github.com/veraison/go-cose"
 )
 
@@ -317,7 +318,7 @@ func TestReaderAuthWireShape(t *testing.T) {
 		t.Errorf("readerAuth payload is %v, want null: the detached content is ReaderAuthenticationBytes", payload)
 	}
 
-	msg, err := decodeCoseSign1(readerAuth)
+	msg, err := utils.DecodeSign1(readerAuth)
 	if err != nil {
 		t.Fatalf("decodeCoseSign1: %v", err)
 	}

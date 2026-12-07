@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/privacybydesign/irmago/eudi/utils"
 	cose "github.com/veraison/go-cose"
 )
 
@@ -145,7 +146,7 @@ func SignReaderAuth(
 		return nil, fmt.Errorf(
 			"readerAuth needs at least one certificate in x5chain: 9.1.4.4 makes it mandatory")
 	}
-	if !slices.Contains(mdocSignatureAlgorithms, algorithm) {
+	if !slices.Contains(utils.SignatureAlgorithms, algorithm) {
 		return nil, fmt.Errorf(
 			"readerAuth cannot be signed with %v: 9.1.4.4 names ES256, ES384, ES512 and EdDSA", algorithm)
 	}
@@ -270,7 +271,7 @@ func (v *Verifier) VerifyReaderAuth(docRequest DocRequest, transcript SessionTra
 		return nil, ErrNoReaderAuth
 	}
 
-	msg, err := decodeCoseSign1(docRequest.ReaderAuth)
+	msg, err := utils.DecodeSign1(docRequest.ReaderAuth)
 	if err != nil {
 		return nil, fmt.Errorf("decode readerAuth as COSE_Sign1: %w", err)
 	}
@@ -284,7 +285,7 @@ func (v *Verifier) VerifyReaderAuth(docRequest DocRequest, transcript SessionTra
 			"readerAuth carries a payload: 9.1.4.4 requires a null payload with ReaderAuthenticationBytes as detached content")
 	}
 
-	certs, err := certificatesFromX5Chain(msg.Headers.Unprotected, "readerAuth")
+	certs, err := utils.UnprotectedX5Chain(msg)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +344,7 @@ func (v *Verifier) VerifyReaderAuth(docRequest DocRequest, transcript SessionTra
 	}
 	msg.Payload = payload
 
-	coseVerifier, err := coseVerifierFor(msg, readerCert.PublicKey, "readerAuth")
+	coseVerifier, err := utils.VerifierFor(msg, readerCert.PublicKey, "readerAuth")
 	if err != nil {
 		return nil, err
 	}

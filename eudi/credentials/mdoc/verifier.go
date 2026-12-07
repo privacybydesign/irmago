@@ -1,7 +1,7 @@
 package mdoc
 
 import (
-	"crypto"
+	"context"
 	"crypto/ecdsa"
 	"crypto/subtle"
 	"crypto/x509"
@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
-	cose "github.com/veraison/go-cose"
 
+	"github.com/privacybydesign/irmago/eudi/credentials/statuslist"
 	"github.com/privacybydesign/irmago/eudi/utils"
 )
 
@@ -69,101 +69,8 @@ var mdocDocumentSignerEKUs = []asn1.ObjectIdentifier{
 	isoGenericMdocDocumentSignerEKU,
 }
 
-// mdocSignatureAlgorithms are the algorithms ISO/IEC 18013-5 permits for the two
-// signatures this package verifies, and which 9.1.2.4 obliges a reader to
-// support: "For verifying the signature, the mdoc reader shall support all of
-// these signature algorithms and curves" — ES256, ES384, ES512 and EdDSA. 9.1.3.6
-// restates the same list for device authentication.
-//
-// cose.AlgorithmEdDSA and the deprecated cose.AlgorithmEd25519 are the same value
-// (-8), so EdDSA appears once.
-var mdocSignatureAlgorithms = []cose.Algorithm{
-	cose.AlgorithmES256,
-	cose.AlgorithmES384,
-	cose.AlgorithmES512,
-	cose.AlgorithmEdDSA,
-}
-
-// coseVerifierFor builds a verifier for the algorithm the message itself
-// declares, rather than for one this package assumed in advance.
-//
-// Reading `alg` from the protected header is not a relaxation. The header is
-// inside Sig_structure, so the algorithm is covered by the signature and cannot
-// be substituted; go-cose re-checks that the verifier's algorithm matches it
-// before verifying. What this replaces is a hardcoded ES256 verifier, which made
-// every other permitted algorithm fail as an opaque mismatch — a conformant
-// ES384 issuer looked like a broken one.
-//
-// The allow-list is what keeps this from being "whatever the document says":
-// go-cose implements RSA-PSS and others that 18013-5 does not permit, and a
-// document signer is only authorised to use the four above.
-func coseVerifierFor(msg *cose.Sign1Message, key crypto.PublicKey, what string) (cose.Verifier, error) {
-	alg, err := msg.Headers.Protected.Algorithm()
-	if err != nil {
-		return nil, fmt.Errorf("%s has no usable alg in its protected header: %w", what, err)
-	}
-	if !slices.Contains(mdocSignatureAlgorithms, alg) {
-		return nil, fmt.Errorf(
-			"%s is signed with %v, which is not one of the four algorithms ISO/IEC 18013-5 permits (ES256, ES384, ES512, EdDSA)",
-			what, alg)
-	}
-	verifier, err := cose.NewVerifier(alg, key)
-	if err != nil {
-		// Reached when the algorithm and the key disagree — an ES384 header over a
-		// P-256 certificate, or EdDSA over an ECDSA key. Naming both halves,
-		// because either one could be the wrong half.
-		return nil, fmt.Errorf("%s declares %v, which does not match its %T signing key: %w", what, alg, key, err)
-	}
-	return verifier, nil
-}
-
-// certificatesFromX5Chain reads the x5chain of COSE header 33, leaf first:
-// [DS cert DER, IACA cert DER, ...] for issuerAuth (Annex B), the reader's
-// chain for readerAuth (9.1.4.4). what names the structure in errors, which the
-// verification path surfaces to callers as result.Error.
-//
-// certs[0] is the leaf and certs[1:] are whatever intermediates were carried.
-//
-// The single-certificate fallback is not decoration. RFC 9360 lets x5chain be
-// one bstr rather than an array when the chain has one element, and go-cose
-// decodes an array of bstr into []any, so both shapes have to be handled here
-// or a conformant credential is refused for the wrong reason.
-//
-// SD-JWT's x5c header serves the same purpose in JOSE — base64 strings in JSON,
-// decoded in eudi/jwt — and shares nothing below the x509.ParseCertificate
-// call, so the two are deliberately not merged.
-func certificatesFromX5Chain(unprotected cose.UnprotectedHeader, what string) ([]*x509.Certificate, error) {
-	rawVal, exists := unprotected[int64(33)]
-	if !exists {
-		return nil, fmt.Errorf("no x5chain in %s header 33", what)
-	}
-
-	chainRaw, ok := rawVal.([]any)
-	if !ok {
-		single, isSingle := rawVal.([]byte)
-		if !isSingle {
-			return nil, fmt.Errorf("%s x5chain wrong type: %T", what, rawVal)
-		}
-		chainRaw = []any{single}
-	}
-	if len(chainRaw) == 0 {
-		return nil, fmt.Errorf("%s x5chain is empty", what)
-	}
-
-	ders := make([][]byte, 0, len(chainRaw))
-	for i, raw := range chainRaw {
-		der, isDER := raw.([]byte)
-		if !isDER {
-			return nil, fmt.Errorf("%s x5chain[%d] wrong type: %T", what, i, raw)
-		}
-		ders = append(ders, der)
-	}
-	return parseCertificateChain(ders, what+" x5chain")
-}
-
-// parseCertificateChain parses a leaf-first list of DER certificates. Shared by
-// the COSE x5chain above and the zkDocument's msoX5chain (zkp.go), which carry
-// the same content in different envelopes.
+// parseCertificateChain parses a leaf-first list of DER certificates, for the
+// zkDocument's msoX5chain (zkp.go); COSE x5chains go through utils.UnprotectedX5Chain.
 func parseCertificateChain(ders [][]byte, what string) ([]*x509.Certificate, error) {
 	certs := make([]*x509.Certificate, 0, len(ders))
 	for i, der := range ders {
@@ -174,38 +81,6 @@ func parseCertificateChain(ders [][]byte, what string) ([]*x509.Certificate, err
 		certs = append(certs, cert)
 	}
 	return certs, nil
-}
-
-// decodeCoseSign1 decodes either COSE_Sign1 serialization into the same
-// message type.
-//
-// ISO 18013-5 puts the bare four-element array at issuerAuth and
-// deviceSignature, which is what this package now writes (see
-// issuer_testonly.go and devicesigner.go). Reading is deliberately more
-// permissive than writing: go-cose's Sign1Message insists on the tag-18 prefix
-// and UntaggedSign1Message refuses it, so accepting only one form would make
-// the verifier reject real documents from whichever party disagrees with us.
-// The tag is outside Sig_structure and carries no security meaning, so
-// accepting both costs nothing — everything that matters is still checked
-// against the signature afterwards.
-func decodeCoseSign1(data []byte) (*cose.Sign1Message, error) {
-	if len(data) == 0 {
-		return nil, fmt.Errorf("empty COSE_Sign1")
-	}
-	// 0xd2 = tag 18, the COSE_Sign1_Tagged prefix.
-	if data[0] == 0xd2 {
-		var tagged cose.Sign1Message
-		if err := tagged.UnmarshalCBOR(data); err != nil {
-			return nil, err
-		}
-		return &tagged, nil
-	}
-	var untagged cose.UntaggedSign1Message
-	if err := untagged.UnmarshalCBOR(data); err != nil {
-		return nil, err
-	}
-	msg := cose.Sign1Message(untagged)
-	return &msg, nil
 }
 
 // checkDocumentSignerEKU rejects a leaf certificate that is not authorized to
@@ -333,6 +208,18 @@ type Verifier struct {
 	// not-yet-valid certificate rejection without needing to wait a year
 	// or fake the system clock.
 	clock time.Time
+
+	// statusChecker, when set, refuses a document whose status list entry does
+	// not read valid (see runStatusListCheck). Nil disables the check.
+	statusChecker *statuslist.Checker
+}
+
+// SetStatusChecker installs a Token Status List checker consulted after every
+// successful issuerAuth/MSO verification (see runStatusListCheck). A setter
+// rather than a constructor parameter, so every existing constructor stays
+// usable without one.
+func (v *Verifier) SetStatusChecker(checker *statuslist.Checker) {
+	v.statusChecker = checker
 }
 
 func NewVerifier(rootCerts []*x509.Certificate) *Verifier {
@@ -512,6 +399,13 @@ type VerificationResult struct {
 	// result can carry an authentic issuer identity and still be Valid == false.
 	// Callers decide on Valid, as everywhere else here.
 	IssuerIdentifier string
+
+	// StatusReference is the MSO's Token Status List reference (mso.Status.StatusList),
+	// nil when the document carries none. Populated regardless of whether a
+	// StatusChecker is configured, so a caller that wants to persist the
+	// reference (to check it again later, e.g. a background refresh) can
+	// read it even when SetStatusChecker was never called.
+	StatusReference *statuslist.Reference
 }
 
 // RequireElements checks that every element the verifier asked for is actually
@@ -668,14 +562,14 @@ func (v *Verifier) verifyIssuerAuthAndMSO(mdoc *MDoc) (*MSO, VerificationResult)
 	}
 
 	// Step 1: decode COSE_Sign1
-	msg, err := decodeCoseSign1(mdoc.IssuerSigned.IssuerAuth)
+	msg, err := utils.DecodeSign1(mdoc.IssuerSigned.IssuerAuth)
 	if err != nil {
 		result.Error = fmt.Sprintf("decode cose: %v", err)
 		return nil, result
 	}
 
 	// Step 2: extract x5chain from unprotected header 33
-	certs, err := certificatesFromX5Chain(msg.Headers.Unprotected, "issuerAuth")
+	certs, err := utils.UnprotectedX5Chain(msg)
 	if err != nil {
 		result.Error = err.Error()
 		return nil, result
@@ -694,7 +588,7 @@ func (v *Verifier) verifyIssuerAuthAndMSO(mdoc *MDoc) (*MSO, VerificationResult)
 	// Step 4: verify COSE_Sign1 signature using DS cert's public key
 	// go-cose internally builds the Sig_structure and verifies ECDSA against it
 	// NOT the bare MSO bytes — the Sig_structure wrapping is what actually gets signed
-	coseverifier, err := coseVerifierFor(msg, dsCert.PublicKey, "issuerAuth")
+	coseverifier, err := utils.VerifierFor(msg, dsCert.PublicKey, "issuerAuth")
 	if err != nil {
 		result.Error = err.Error()
 		return nil, result
@@ -790,7 +684,29 @@ func (v *Verifier) verifyIssuerAuthAndMSO(mdoc *MDoc) (*MSO, VerificationResult)
 		result.DeviceKey = devicePub
 	}
 
+	if mso.Status != nil {
+		result.StatusReference = mso.Status.StatusList
+	}
+
+	if err := v.runStatusListCheck(result.StatusReference); err != nil {
+		result.Error = err.Error()
+		return nil, result
+	}
+
 	return &mso, result
+}
+
+// runStatusListCheck applies the Token Status List check
+// (draft-ietf-oauth-status-list-15) when a checker is set and the MSO carries a
+// reference: fail closed, the same policy sdjwtvc applies (see
+// statuslist.Checker.RequireValid). context.Background is deliberate, as in
+// sdjwtvc: no session context reaches the parser call chain, and the one
+// network step is bounded by the checker's own FetchTimeout.
+func (v *Verifier) runStatusListCheck(ref *statuslist.Reference) error {
+	if v.statusChecker == nil || ref == nil {
+		return nil
+	}
+	return v.statusChecker.RequireValid(context.Background(), *ref)
 }
 
 // DocTypeFromIssuerAuth reads the docType out of the MSO that issuerAuth signs
@@ -806,7 +722,7 @@ func (v *Verifier) verifyIssuerAuthAndMSO(mdoc *MDoc) (*MSO, VerificationResult)
 // still established afterwards: the caller's Verify re-reads it from the MSO
 // only once the Document Signer's signature over it has been checked.
 func DocTypeFromIssuerAuth(issuerAuth cbor.RawMessage) (string, error) {
-	msg, err := decodeCoseSign1(issuerAuth)
+	msg, err := utils.DecodeSign1(issuerAuth)
 	if err != nil {
 		return "", fmt.Errorf("decode cose: %w", err)
 	}
@@ -830,7 +746,7 @@ func DocTypeFromIssuerAuth(issuerAuth cbor.RawMessage) (string, error) {
 // VerifyWithDeviceAuth, after the Document Signer's signature over it has been
 // checked.
 func DeviceKeyFromIssuerAuth(issuerAuth cbor.RawMessage) (*ecdsa.PublicKey, error) {
-	msg, err := decodeCoseSign1(issuerAuth)
+	msg, err := utils.DecodeSign1(issuerAuth)
 	if err != nil {
 		return nil, fmt.Errorf("decode cose: %w", err)
 	}
@@ -1048,7 +964,7 @@ func (v *Verifier) VerifyWithDeviceAuth(mdoc *MDoc, namespace string, docType st
 	// Decode the deviceAuth COSE_Sign1. Its transmitted Payload is nil —
 	// SignDeviceAuth detaches it before returning, matching the AV
 	// Blueprint spec's own example (deviceSignature payload: null).
-	deviceMsg, err := decodeCoseSign1(deviceAuthBytes)
+	deviceMsg, err := utils.DecodeSign1(deviceAuthBytes)
 	if err != nil {
 		result.Valid = false
 		result.Error = fmt.Sprintf("decode deviceAuth cose: %v", err)
@@ -1092,7 +1008,7 @@ func (v *Verifier) VerifyWithDeviceAuth(mdoc *MDoc, namespace string, docType st
 	}
 	deviceMsg.Payload = expectedPayload
 
-	deviceVerifier, err := coseVerifierFor(deviceMsg, devicePub, "deviceAuth")
+	deviceVerifier, err := utils.VerifierFor(deviceMsg, devicePub, "deviceAuth")
 	if err != nil {
 		result.Valid = false
 		result.Error = err.Error()
@@ -1183,7 +1099,7 @@ func (v *Verifier) prepareDeviceAuth(mdoc *MDoc, namespace string, docType strin
 
 	// Re-decode the MSO to get deviceKeyInfo. Verify() already proved
 	// msg.Payload is authentic (signature + chain checked), so this is safe.
-	msg, err := decodeCoseSign1(mdoc.IssuerSigned.IssuerAuth)
+	msg, err := utils.DecodeSign1(mdoc.IssuerSigned.IssuerAuth)
 	if err != nil {
 		result.Valid = false
 		result.Error = fmt.Sprintf("decode cose (deviceAuth phase): %v", err)

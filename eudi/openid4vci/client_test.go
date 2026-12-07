@@ -16,6 +16,7 @@ import (
 	"github.com/privacybydesign/irmago/common/clientmodels"
 	"github.com/privacybydesign/irmago/eudi"
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc"
+	"github.com/privacybydesign/irmago/eudi/credentials/vcdmsdjwt"
 	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
 	"github.com/privacybydesign/irmago/eudi/sdjwt"
 	"github.com/privacybydesign/irmago/eudi/sdjwt/sdjwttest"
@@ -65,9 +66,15 @@ func createOpenID4VCiClientForTesting(t *testing.T) (storage.Storage, *Client) {
 
 	holderVerifier := sdjwtvc.NewHolderVerificationProcessor(sdJwtVcVerificationContext)
 
+	vcdmVerificationContext := vcdmsdjwt.VerificationContext{
+		X509VerificationContext: &conf.Issuers,
+		Clock:                   eudi_jwt.NewSystemClock(),
+	}
+	vcdmHolderVerifier := vcdmsdjwt.NewHolderVerificationProcessor(vcdmVerificationContext)
+
 	credStore := db.NewSdJwtVcStore(s.Db())
-	formats := services.NewCredentialFormats(conf, holderVerifier, s.Db(), s.FileSystem(), services.NewRevocationService(nil, credStore), nil)
-	client, err := NewClient(&http.Client{}, conf, holderVerifier, formats, nil)
+	formats := services.NewCredentialFormats(conf, holderVerifier, vcdmHolderVerifier, nil, s.Db(), s.FileSystem(), services.NewRevocationService(nil, nil, credStore, db.NewVcdmStore(s.Db())), nil)
+	client, err := NewClient(&http.Client{}, conf, holderVerifier, vcdmHolderVerifier, formats, nil)
 	require.NoError(t, err)
 	client.SetAllowInsecureHttp(true)
 
@@ -102,10 +109,10 @@ func TestNewClientRegistersEveryCredentialFormat(t *testing.T) {
 // NewClient refuses a registry that would fail at runtime: none at all, or a
 // format missing one of its three parts.
 func TestNewClientRefusesIncompleteRegistry(t *testing.T) {
-	_, err := NewClient(&http.Client{}, &eudi.Configuration{}, nil, nil, nil)
+	_, err := NewClient(&http.Client{}, &eudi.Configuration{}, nil, nil, nil, nil)
 	require.Error(t, err)
 
-	_, err = NewClient(&http.Client{}, &eudi.Configuration{}, nil, services.CredentialFormats{
+	_, err = NewClient(&http.Client{}, &eudi.Configuration{}, nil, nil, services.CredentialFormats{
 		models.CredentialFormatSdJwtVc: {Parser: services.NewSdJwtVcCredentialFormatParser(nil)},
 	}, nil)
 	require.Error(t, err)
@@ -574,4 +581,77 @@ func createCredentialInfoAndVerifiedSdJwtVc(
 	}
 
 	return &info, verifiedSdJwtVc, nil
+}
+
+// The wallet always uses PKCE with S256 in the authorization code flow, also when
+// the authorization server does not advertise code_challenge_methods_supported,
+// and refuses an authorization server that only offers "plain".
+func TestNewSessionAuthorizationCodeFlowAlwaysUsesPkceS256(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// methods is the code_challenge_methods_supported member of the
+		// authorization server metadata, or "" to leave it out.
+		methods   string
+		expectErr string
+	}{
+		{name: "S256 advertised", methods: `["S256"]`},
+		{name: "nothing advertised", methods: ""},
+		{name: "only plain advertised", methods: `["plain"]`, expectErr: "does not support PKCE with S256"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			storage, client := createOpenID4VCiClientForTesting(t)
+			defer storage.Close()
+
+			methodsMember := ""
+			if tt.methods != "" {
+				methodsMember = `, "code_challenge_methods_supported": ` + tt.methods
+			}
+
+			var issuerBaseUrl string
+			issuerTestServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasPrefix(r.URL.Path, "/.well-known/openid-credential-issuer"):
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(testdata.GetWellKnownConfigurationUrl(issuerBaseUrl)))
+				case r.URL.Path == "/.well-known/oauth-authorization-server":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(fmt.Appendf(nil, `{
+						"issuer": %q,
+						"authorization_endpoint": "%s/authorize",
+						"token_endpoint": "%s/token",
+						"response_types_supported": ["code"],
+						"grant_types_supported": ["authorization_code"]%s
+					}`, issuerBaseUrl, issuerBaseUrl, issuerBaseUrl, methodsMember))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer issuerTestServer.Close()
+			issuerBaseUrl = issuerTestServer.URL
+
+			offer := fmt.Sprintf(
+				`{"credential_issuer":"%s/b0ce4f83-1946-4037-b13c-641191fd3214","credential_configuration_ids":["employee-badge"]}`,
+				issuerBaseUrl,
+			)
+
+			handler := newFailureRecordingHandler(t)
+			client.NewSession(1, "openid-credential-offer://?credential_offer="+url.QueryEscape(offer), "https://open.yivi.app/-/auth-callback", handler)
+
+			select {
+			case received := <-handler.authCodeRequestChannel:
+				require.Empty(t, tt.expectErr, "the session started the authorization code flow instead of failing")
+				parameters := url.Values(received.request.AuthorizationParameters)
+				require.Equal(t, "S256", parameters.Get("code_challenge_method"))
+				require.NotEmpty(t, parameters.Get("code_challenge"))
+
+				received.callback(false, nil)
+				require.Contains(t, handler.awaitFailure(t).WrappedError, "cancelled or denied by user")
+			case failure := <-handler.failures:
+				require.NotEmpty(t, tt.expectErr, "session failed: %v", failure.WrappedError)
+				require.Contains(t, failure.WrappedError, tt.expectErr)
+			case <-time.After(30 * time.Second):
+				t.Fatal("session neither started the authorization code flow nor failed")
+			}
+		})
+	}
 }

@@ -19,7 +19,7 @@
 // So what is under test here is specifically composition:
 //
 //	real SQLCipher storage holding a genuinely issued mdoc
-//	  -> mdoc_dcql.MdocDcqlHandler        real candidate search
+//	  -> mdoc_dcql.Handler                real candidate search
 //	  -> dcql.DcqlHandler
 //	  -> isomdoc.WalletDiscloser      real instance selector, real device-key binder
 //	  -> isomdoc.Session
