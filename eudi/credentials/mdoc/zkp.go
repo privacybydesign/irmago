@@ -504,7 +504,7 @@ func encodeCertChain(chain []*x509.Certificate) (cbor.RawMessage, error) {
 }
 
 // decodeCertChain is the inverse of encodeCertChain. It cannot reuse
-// certificatesFromX5Chain wholesale — that reads a decoded go-cose header value,
+// utils.UnprotectedX5Chain wholesale — that reads a decoded go-cose header value,
 // this reads raw CBOR out of a map of our own — but the DER parsing is shared.
 func decodeCertChain(raw cbor.RawMessage) ([]*x509.Certificate, error) {
 	if len(raw) == 0 {
