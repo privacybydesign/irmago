@@ -43,15 +43,17 @@ jobs:
 
     steps:
       - name: Check out irmago
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           path: irmago
+          persist-credentials: false
 
       - name: Check out longfellow-go
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: privacybydesign/longfellow-go
           path: longfellow-go
+          persist-credentials: false
 
       # The library, the circuits and the cache key all derive from the same
       # two things: the longfellow-zk commit the Dockerfile pins, and the
@@ -61,12 +63,12 @@ jobs:
         working-directory: longfellow-go
         run: echo "value=${{ runner.os }}-$(cat Dockerfile patches/*.patch | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       # GitHub Actions cache rather than a registry: no package-write permission
       # is needed and it works unchanged for pull requests from forks.
       - name: Build the longfellow image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: longfellow-go
           load: true
@@ -95,7 +97,7 @@ jobs:
       # costs about ten seconds per circuit.
       - name: Restore generated circuits
         id: circuits
-        uses: actions/cache@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: circuits
           key: longfellow-circuits-${{ steps.key.outputs.value }}
@@ -111,6 +113,15 @@ jobs:
             -e GOFLAGS=-buildvcs=false \
             longfellow-build:${{ steps.key.outputs.value }} \
             generate-circuits.sh /circuits
+
+      # Saved only outside pull requests, so a PR cannot plant circuits that later
+      # master runs restore.
+      - name: Save generated circuits
+        if: steps.circuits.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: circuits
+          key: longfellow-circuits-${{ steps.key.outputs.value }}
 
       # The replace is the whole point: without it the suite runs against the
       # released irmago that longfellow-go's go.mod pins, and proves nothing
