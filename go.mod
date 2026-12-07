@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/alexandrevicenzi/go-sse v1.6.0
-	github.com/alicebob/miniredis/v2 v2.40.0
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/bwesterb/go-atum v1.1.7
 	github.com/eknkc/basex v1.0.1
 	github.com/fxamacker/cbor v1.5.1
@@ -21,10 +21,10 @@ require (
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/jwx-go/es256k/v4 v4.0.4
-	github.com/lestrrat-go/jwx/v4 v4.6.0
+	github.com/lestrrat-go/jwx/v4 v4.7.0
 	github.com/mdp/qrterminal v1.0.1
 	github.com/mitchellh/mapstructure v1.5.0
-	github.com/mr-tron/base58 v1.3.0
+	github.com/mr-tron/base58 v1.3.1
 	github.com/piprate/json-gold v0.9.1
 	github.com/privacybydesign/gabi v0.0.0-20221212095008-68a086907750
 	github.com/sietseringers/go-sse v0.0.0-20200801161811-e2cf2c63ca50
