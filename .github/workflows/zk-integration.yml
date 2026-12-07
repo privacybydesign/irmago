@@ -25,6 +25,8 @@ on:
     - cron: "0 9 * * 1"
   workflow_dispatch:
 
+permissions: {}
+
 concurrency:
   group: zk-integration-${{ github.ref }}
   cancel-in-progress: true
@@ -32,6 +34,8 @@ concurrency:
 jobs:
   zk-integration:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     # The C++ library is ~20 minutes when the layer cache misses. It hits for
     # every run that does not change the pinned ref or the patches, which is
     # almost all of them.
