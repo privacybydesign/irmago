@@ -313,7 +313,7 @@ type env struct {
 	consent   *consent
 
 	discloser *isomdoc.WalletDiscloser
-	session   *isomdoc.Session
+	session   *isomdoc.Responder
 }
 
 // newEnv issues batchSize real mdocs, each bound to its own device key as
@@ -421,7 +421,7 @@ func newEnv(t *testing.T, batchSize uint) *env {
 // withDeviceKeyBinder does.
 func (e *env) wire(binder isomdoc.DeviceKeyBinder) {
 	e.discloser = isomdoc.NewWalletDiscloser(e.queries, e.instances, binder, e.consent)
-	e.session = &isomdoc.Session{
+	e.session = &isomdoc.Responder{
 		// The reader trust model, not the issuer one — the wallet authenticates a
 		// reader against the same anchors that authenticate an OpenID4VP relying
 		// party.

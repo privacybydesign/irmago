@@ -113,7 +113,7 @@ func TestRequestFromDcApiRoundTripsIntoASession(t *testing.T) {
 	request, err := RequestFromDcApi(data, testOrigin)
 	require.NoError(t, err)
 
-	sealed, err := (&Session{Discloser: wallet}).Respond(request)
+	sealed, err := (&Responder{Discloser: wallet}).Respond(request)
 	require.NoError(t, err)
 
 	response := reader.open(t, sealed)

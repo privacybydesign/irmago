@@ -18,7 +18,7 @@ import (
 // THE REAL WALLET BEHIND AN org-iso-mdoc SESSION
 // ============================================================
 //
-// Session defines Discloser and deliberately does not implement it: finding
+// Responder defines Discloser and deliberately does not implement it: finding
 // candidates, asking the user and spending a single-use instance are wallet
 // concerns, not ISO 18013-5 ones. This file is the wallet's side of that
 // boundary, and it is built almost entirely out of machinery that already exists.
@@ -38,7 +38,7 @@ import (
 // org-iso-mdoc disclosure is small: the request arrived as CBOR from the browser
 // instead of as a signed JWT over HTTPS, and the presentation is bound to a
 // SessionTranscript built over the DC API handover instead of an OpenID4VP one.
-// Session already owns both of those.
+// Responder already owns both of those.
 //
 // # Why this is not mdoc_dcql.PrepareDisclosure
 //
@@ -372,7 +372,7 @@ func (w *WalletDiscloser) presentationsFor(
 
 // Commit spends every instance this disclosure reserved.
 //
-// Called by Session only once the response is assembled and sealed, which is the
+// Called by Responder only once the response is assembled and sealed, which is the
 // first point at which nothing further can fail. Reserving and spending are
 // separate for exactly that reason — see services.MdocInstanceSelector.Spend.
 // reservedFor is one reserved instance and the credential query whose document
@@ -425,7 +425,7 @@ func (w *WalletDiscloser) Commit(proved []string) error {
 
 // Release gives up every instance this disclosure reserved and did not spend.
 //
-// Called by Session on every path out, including the successful one, and by this
+// Called by Responder on every path out, including the successful one, and by this
 // file whenever a disclosure abandons instances it had already taken. Spending
 // releases as it goes, so a Commit that failed halfway leaves exactly the unspent
 // remainder here, and releasing an instance twice does nothing.

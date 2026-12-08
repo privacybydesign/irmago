@@ -38,7 +38,7 @@ const (
 	// It IS routed, one layer up: client.NewSession branches on the DC API's own
 	// protocol member before a request reaches this package, and hands an
 	// org-iso-mdoc one to client/isomdoc_session.go, which drives
-	// isomdoc.Session over the same DCQL handlers this client searches with
+	// isomdoc.Responder over the same DCQL handlers this client searches with
 	// (see DcqlHandler). A request reaching the case below therefore means the
 	// branch upstream was bypassed, which is worth an error rather than silence.
 	//

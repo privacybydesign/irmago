@@ -33,7 +33,7 @@ type fakeDiscloser struct {
 	seen      DisclosureRequest
 	called    bool
 	committed bool
-	// proved records the queries Session reported as answered with a proof, which
+	// proved records the queries Responder reported as answered with a proof, which
 	// are the instances a real wallet must NOT spend.
 	proved   []string
 	released bool
@@ -139,7 +139,7 @@ func TestSessionRespondsEndToEnd(t *testing.T) {
 	document, holder := credential(t, avDocType, avNameSpace, map[string]any{"age_over_18": true})
 
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-	session := &Session{Discloser: wallet}
+	session := &Responder{Discloser: wallet}
 
 	sealed, err := session.Respond(Request{
 		DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
@@ -161,7 +161,7 @@ func TestSessionRespondsEndToEnd(t *testing.T) {
 func TestSessionShowsTheWalletWhatWasAsked(t *testing.T) {
 	reader := newReaderSide(t)
 	wallet := &fakeDiscloser{}
-	session := &Session{Discloser: wallet}
+	session := &Responder{Discloser: wallet}
 
 	_, err := session.Respond(Request{
 		DeviceRequest:  readerRequest(t, mdlDocType, mdlNameSpace, "family_name", "birth_date"),
@@ -192,7 +192,7 @@ func TestSessionReleasesNothingToAnUnauthenticatedReader(t *testing.T) {
 	t.Run("not even an mDL's Table 5 mandatory elements", func(t *testing.T) {
 		reader := newReaderSide(t)
 		wallet := &fakeDiscloser{}
-		session := &Session{Discloser: wallet}
+		session := &Responder{Discloser: wallet}
 
 		_, err := session.Respond(Request{
 			DeviceRequest:  readerRequest(t, mdlDocType, mdlNameSpace, "family_name"),
@@ -210,7 +210,7 @@ func TestSessionReleasesNothingToAnUnauthenticatedReader(t *testing.T) {
 	t.Run("an age-verification credential releases nothing", func(t *testing.T) {
 		reader := newReaderSide(t)
 		wallet := &fakeDiscloser{}
-		session := &Session{Discloser: wallet}
+		session := &Responder{Discloser: wallet}
 
 		_, err := session.Respond(Request{
 			DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
@@ -231,7 +231,7 @@ func TestSessionReleasesNothingToAnUnauthenticatedReader(t *testing.T) {
 func TestSessionRefusalIsAnEmptyResponse(t *testing.T) {
 	reader := newReaderSide(t)
 	wallet := &fakeDiscloser{answer: nil}
-	session := &Session{Discloser: wallet}
+	session := &Responder{Discloser: wallet}
 
 	sealed, err := session.Respond(Request{
 		DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
@@ -254,7 +254,7 @@ func TestSessionCommitsOnlyAfterSealing(t *testing.T) {
 		document, holder := credential(t, avDocType, avNameSpace, map[string]any{"age_over_18": true})
 		wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
 
-		_, err := (&Session{Discloser: wallet}).Respond(Request{
+		_, err := (&Responder{Discloser: wallet}).Respond(Request{
 			DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
 			EncryptionInfo: reader.encryptionInfo,
 			Origin:         testOrigin,
@@ -272,7 +272,7 @@ func TestSessionCommitsOnlyAfterSealing(t *testing.T) {
 		// wallet has reserved but before any response exists.
 		wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document}}}
 
-		_, err := (&Session{Discloser: wallet}).Respond(Request{
+		_, err := (&Responder{Discloser: wallet}).Respond(Request{
 			DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
 			EncryptionInfo: reader.encryptionInfo,
 			Origin:         testOrigin,
@@ -290,7 +290,7 @@ func TestSessionCommitsOnlyAfterSealing(t *testing.T) {
 			commitErr: errFake,
 		}
 
-		_, err := (&Session{Discloser: wallet}).Respond(Request{
+		_, err := (&Responder{Discloser: wallet}).Respond(Request{
 			DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
 			EncryptionInfo: reader.encryptionInfo,
 			Origin:         testOrigin,
@@ -311,7 +311,7 @@ func (e *fakeError) Error() string { return "the wallet could not record the spe
 func TestSessionRejectsIncompleteRequests(t *testing.T) {
 	reader := newReaderSide(t)
 	deviceRequest := readerRequest(t, avDocType, avNameSpace, "age_over_18")
-	session := &Session{Discloser: &fakeDiscloser{}}
+	session := &Responder{Discloser: &fakeDiscloser{}}
 
 	for _, tc := range []struct {
 		name    string
@@ -341,7 +341,7 @@ func TestSessionRejectsIncompleteRequests(t *testing.T) {
 
 func TestSessionWithoutADiscloserRefuses(t *testing.T) {
 	reader := newReaderSide(t)
-	_, err := (&Session{}).Respond(Request{
+	_, err := (&Responder{}).Respond(Request{
 		DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,
@@ -358,7 +358,7 @@ func TestSessionBindsTheResponseToItsOwnOrigin(t *testing.T) {
 	document, holder := credential(t, avDocType, avNameSpace, map[string]any{"age_over_18": true})
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
 
-	sealed, err := (&Session{Discloser: wallet}).Respond(Request{
+	sealed, err := (&Responder{Discloser: wallet}).Respond(Request{
 		DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,
@@ -389,7 +389,7 @@ func TestSessionReportsElementsItCouldNotReturn(t *testing.T) {
 	document, holder := credential(t, avDocType, avNameSpace, map[string]any{"age_over_18": true})
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
 
-	sealed, err := (&Session{Discloser: wallet}).Respond(Request{
+	sealed, err := (&Responder{Discloser: wallet}).Respond(Request{
 		DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18", "age_over_65"),
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,
@@ -437,7 +437,7 @@ func TestSessionReportsElementsWithheldByReaderAuth(t *testing.T) {
 	require.NoError(t, err)
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: mdlDocType, Document: *stripped, Signer: holder}}}
 
-	sealed, err := (&Session{Discloser: wallet}).Respond(Request{
+	sealed, err := (&Responder{Discloser: wallet}).Respond(Request{
 		DeviceRequest:  readerRequest(t, mdlDocType, mdlNameSpace, "family_name", "issuing_jurisdiction"),
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,
@@ -460,7 +460,7 @@ func TestSessionReportsDocumentsItDidNotReturn(t *testing.T) {
 	reader := newReaderSide(t)
 	wallet := &fakeDiscloser{answer: nil}
 
-	sealed, err := (&Session{Discloser: wallet}).Respond(Request{
+	sealed, err := (&Responder{Discloser: wallet}).Respond(Request{
 		DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,
@@ -483,7 +483,7 @@ func TestSessionRefusesASelectionItDidNotAskFor(t *testing.T) {
 	document, holder := credential(t, mdlDocType, mdlNameSpace, map[string]any{"family_name": "Doe"})
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: mdlDocType, Document: document, Signer: holder}}}
 
-	_, err := (&Session{Discloser: wallet}).Respond(Request{
+	_, err := (&Responder{Discloser: wallet}).Respond(Request{
 		DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,
@@ -502,7 +502,7 @@ func TestSessionRefusesAMislabelledSelection(t *testing.T) {
 	// Labelled as the docType that was requested, carrying a different one.
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
 
-	_, err := (&Session{Discloser: wallet}).Respond(Request{
+	_, err := (&Responder{Discloser: wallet}).Respond(Request{
 		DeviceRequest:  readerRequest(t, avDocType, avNameSpace, "age_over_18"),
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,

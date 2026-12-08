@@ -5,7 +5,7 @@
 // # Why it exists
 //
 // Every layer of that path already passes its own tests with the layer below it
-// faked: isomdoc.Session against a fake Discloser, isomdoc.WalletDiscloser
+// faked: isomdoc.Responder against a fake Discloser, isomdoc.WalletDiscloser
 // against a fake DCQL handler and a fake store, client.isoMdocSession against no
 // discloser at all. Each of those is the right unit test for what it covers, and
 // none of them can see a defect that lives in the seam between two layers.
@@ -22,7 +22,7 @@
 //	  -> mdoc_dcql.Handler                real candidate search
 //	  -> dcql.DcqlHandler
 //	  -> isomdoc.WalletDiscloser      real instance selector, real device-key binder
-//	  -> isomdoc.Session
+//	  -> isomdoc.Responder
 //	  -> isomdoc.OpenDCAPIResponse           opened and verified as the reader would
 //
 // The only fake left is the consent handler, which stands in for a human.

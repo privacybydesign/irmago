@@ -169,7 +169,7 @@ func TestLiveRoundTripAgainstMultipazVerifier(t *testing.T) {
 	document, holder := credential(t, avDocType, avNameSpace, map[string]any{"age_over_18": true})
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
 
-	sealed, err := (&Session{Discloser: wallet}).Respond(request)
+	sealed, err := (&Responder{Discloser: wallet}).Respond(request)
 	require.NoError(t, err)
 
 	encoded, err := cbor.Marshal(sealed)

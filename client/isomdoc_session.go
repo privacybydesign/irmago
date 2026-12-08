@@ -46,7 +46,7 @@ import (
 // isoMdocSession drives one org-iso-mdoc exchange.
 //
 // It owns the park-for-consent handshake, which is the only stateful part: the
-// exchange itself runs to completion inside isomdoc.Session.Respond, and that
+// exchange itself runs to completion inside isomdoc.Responder.Respond, and that
 // call blocks on the wallet's Disclose, which blocks on the user.
 type isoMdocSession struct {
 	session   *session
@@ -165,7 +165,7 @@ func (iso *isoMdocSession) run(client *Client, data []byte, origin string) {
 	// it. The session reads the reader's zkRequest either way and takes the ZK
 	// branch only when a prover is present, so nothing on this path knows or
 	// cares which kind of build it is in.
-	mdocSession := &isomdoc.Session{
+	mdocSession := &isomdoc.Responder{
 		Verifier:  mdoc.NewVerifierFromTrustSource(&client.openid4vpClient.Configuration.Verifiers),
 		Discloser: iso.discloser,
 		ZkSystems: client.zkSystems,

@@ -188,14 +188,14 @@ type Releaser interface {
 	Release()
 }
 
-// Session answers one org-iso-mdoc request.
+// Responder answers one org-iso-mdoc request.
 //
 // Verifier authenticates readers. It may be nil, which is not the same as a
 // reader failing to authenticate: a session with no verifier cannot evaluate any
 // readerAuth, so every document is treated as unauthenticated and 7.2.1 decides
 // what that is worth. That is the correct behaviour for a wallet with no reader
 // trust store, and it is stated rather than left to a nil dereference.
-type Session struct {
+type Responder struct {
 	Verifier  *mdoc.Verifier
 	Discloser Discloser
 
@@ -218,7 +218,7 @@ type Session struct {
 	// An output field rather than a second return value because the response
 	// Respond hands back is sealed to the reader: the caller cannot look inside it
 	// to find out what kind of presentation it just made, and the app needs to
-	// know in order to tell the user. A Session answers one exchange (see
+	// know in order to tell the user. A Responder answers one exchange (see
 	// client.isoMdocSession, which builds one per request), so there is no earlier
 	// value for this to be confused with.
 	//
@@ -228,7 +228,7 @@ type Session struct {
 	ZeroKnowledge bool
 }
 
-func (s *Session) now() time.Time {
+func (s *Responder) now() time.Time {
 	if s.Now != nil {
 		return s.Now()
 	}
@@ -236,7 +236,7 @@ func (s *Session) now() time.Time {
 }
 
 // Respond runs the whole exchange and returns the sealed response.
-func (s *Session) Respond(request Request) (DCAPIEncryptedResponse, error) {
+func (s *Responder) Respond(request Request) (DCAPIEncryptedResponse, error) {
 	var empty DCAPIEncryptedResponse
 
 	if s.Discloser == nil {
@@ -376,7 +376,7 @@ func recipientKeyFrom(encoded string) (*ecdsa.PublicKey, error) {
 // This was once the other way round -- the 7.2.1 carve-out applied here as
 // written for 18013-5, with the tightening recorded as a decision not yet taken.
 // It has since been taken.
-func (s *Session) evaluate(request mdoc.DeviceRequest, transcript mdoc.SessionTranscript, origin string) ([]RequestedDocument, error) {
+func (s *Responder) evaluate(request mdoc.DeviceRequest, transcript mdoc.SessionTranscript, origin string) ([]RequestedDocument, error) {
 	documents := make([]RequestedDocument, 0, len(request.DocRequests))
 
 	for i, docRequest := range request.DocRequests {
@@ -451,7 +451,7 @@ func (s *Session) evaluate(request mdoc.DeviceRequest, transcript mdoc.SessionTr
 //
 // requested is the session's full list, not the servable subset: a document the
 // wallet never offered the user still has to be reported to the reader.
-func (s *Session) assemble(
+func (s *Responder) assemble(
 	requested []RequestedDocument,
 	selections []Selection,
 	transcript mdoc.SessionTranscript,
@@ -564,7 +564,7 @@ func (s *Session) assemble(
 // circuit from any system the reader offered. Whether a circuit exists for the
 // number of elements finally disclosed cannot be known yet and is caught in
 // assemble.
-func (s *Session) checkZkSatisfiable(documents []RequestedDocument) error {
+func (s *Responder) checkZkSatisfiable(documents []RequestedDocument) error {
 	for _, document := range documents {
 		// Unservable documents are skipped, not judged. A document nothing can be
 		// released from -- reader authentication failed and 7.2.1 frees nothing --
@@ -604,7 +604,7 @@ func (s *Session) checkZkSatisfiable(documents []RequestedDocument) error {
 // An error, by contrast, is a prover that was selected and then failed. That is
 // never a fallback: a wallet that quietly disclosed in the clear because proving
 // broke would turn a crash into an over-disclosure.
-func (s *Session) prove(
+func (s *Responder) prove(
 	asked RequestedDocument,
 	document mdoc.MDoc,
 	transcript mdoc.SessionTranscript,

@@ -29,7 +29,7 @@ import (
 //	its validity period.
 //
 // This lives in the composition tests rather than beside the other ZK unit
-// tests because the defect it guards is in the seam. Session knows which
+// tests because the defect it guards is in the seam. Responder knows which
 // document became a proof and WalletDiscloser owns the instances, and neither
 // can see the mistake alone: before this, Commit spent everything it had
 // reserved and every layer's own tests still passed. What it costs a user is

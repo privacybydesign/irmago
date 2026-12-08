@@ -137,7 +137,7 @@ func TestZkProofReplacesTheDisclosure(t *testing.T) {
 	prover := &fakeProver{specs: []mdoc.ZkSystemSpec{zkTestSpecFor(1)}}
 
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-	session := &Session{
+	session := &Responder{
 		Discloser: wallet,
 		ZkSystems: mdoc.NewZkSystemRepository(prover),
 		Now:       func() time.Time { return time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC) },
@@ -177,7 +177,7 @@ func TestZkFallsBackWhenTheBuildCannotProve(t *testing.T) {
 	document, holder := credential(t, avDocType, avNameSpace, map[string]any{"age_over_18": true})
 
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-	session := &Session{Discloser: wallet} // no ZkSystems at all
+	session := &Responder{Discloser: wallet} // no ZkSystems at all
 
 	sealed, err := session.Respond(Request{
 		DeviceRequest: encodeRequest(t, zkItemsRequest(t, avDocType, avNameSpace,
@@ -206,7 +206,7 @@ func TestZkFallsBackWhenTheBuildCannotProve(t *testing.T) {
 // the check with documents whose Permitted is populated tests the rule itself
 // rather than the plumbing that reaches it.
 func TestZkRequiredRefusesBeforeAskingTheUser(t *testing.T) {
-	session := &Session{} // no prover
+	session := &Responder{} // no prover
 	servable := RequestedDocument{
 		DocType:   avDocType,
 		Permitted: mdoc.ItemsRequest{DocType: avDocType, NameSpaces: map[string]mdoc.DataElements{avNameSpace: {"age_over_18": false}}},
@@ -224,7 +224,7 @@ func TestZkRequiredRefusesBeforeAskingTheUser(t *testing.T) {
 // there is no cleartext disclosure to make. Refusing the session over it would
 // take down every other document in the same request.
 func TestZkRequiredDoesNotRefuseOverAnUnservableDocument(t *testing.T) {
-	session := &Session{} // no prover
+	session := &Responder{} // no prover
 	unservable := RequestedDocument{
 		DocType:   avDocType,
 		Permitted: mdoc.ItemsRequest{DocType: avDocType}, // nothing releasable
@@ -247,7 +247,7 @@ func TestZkRequiredRefusesWhenNoCircuitFitsTheDisclosure(t *testing.T) {
 	// The build holds only a one-attribute circuit; two elements are disclosed.
 	prover := &fakeProver{specs: []mdoc.ZkSystemSpec{zkTestSpecFor(1)}}
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-	session := &Session{Discloser: wallet, ZkSystems: mdoc.NewZkSystemRepository(prover)}
+	session := &Responder{Discloser: wallet, ZkSystems: mdoc.NewZkSystemRepository(prover)}
 
 	_, err := session.Respond(Request{
 		DeviceRequest: encodeRequest(t, zkItemsRequest(t, avDocType, avNameSpace,
@@ -277,7 +277,7 @@ func TestZkCountsElementsDisclosedNotElementsRequested(t *testing.T) {
 	prover := &fakeProver{specs: []mdoc.ZkSystemSpec{zkTestSpecFor(1), zkTestSpecFor(2)}}
 
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-	session := &Session{Discloser: wallet, ZkSystems: mdoc.NewZkSystemRepository(prover)}
+	session := &Responder{Discloser: wallet, ZkSystems: mdoc.NewZkSystemRepository(prover)}
 
 	_, err := session.Respond(Request{
 		DeviceRequest: encodeRequest(t, zkItemsRequest(t, avDocType, avNameSpace,
@@ -308,7 +308,7 @@ func TestZkProverFailureIsNotAFallback(t *testing.T) {
 	}
 
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-	session := &Session{Discloser: wallet, ZkSystems: mdoc.NewZkSystemRepository(prover)}
+	session := &Responder{Discloser: wallet, ZkSystems: mdoc.NewZkSystemRepository(prover)}
 
 	_, err := session.Respond(Request{
 		DeviceRequest: encodeRequest(t, zkItemsRequest(t, avDocType, avNameSpace,
@@ -344,7 +344,7 @@ func TestZkRequestIsPerDocumentNotPerSession(t *testing.T) {
 		{DocType: avDocType, Document: avDocument, Signer: avHolder},
 		{DocType: mdlDocType, Document: mdlDocument, Signer: mdlHolder},
 	}}
-	session := &Session{Discloser: wallet, ZkSystems: mdoc.NewZkSystemRepository(prover)}
+	session := &Responder{Discloser: wallet, ZkSystems: mdoc.NewZkSystemRepository(prover)}
 
 	sealed, err := session.Respond(Request{
 		DeviceRequest:  request,
@@ -380,7 +380,7 @@ func TestMalformedZkRequestIsNotTreatedAsAbsent(t *testing.T) {
 	})
 
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-	_, err := (&Session{Discloser: wallet}).Respond(Request{
+	_, err := (&Responder{Discloser: wallet}).Respond(Request{
 		DeviceRequest:  request,
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,
@@ -403,7 +403,7 @@ func TestUnknownRequestInfoKeysAreStillIgnored(t *testing.T) {
 	})
 
 	wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-	sealed, err := (&Session{Discloser: wallet}).Respond(Request{
+	sealed, err := (&Responder{Discloser: wallet}).Respond(Request{
 		DeviceRequest:  request,
 		EncryptionInfo: reader.encryptionInfo,
 		Origin:         testOrigin,
@@ -412,7 +412,7 @@ func TestUnknownRequestInfoKeysAreStillIgnored(t *testing.T) {
 	require.Len(t, reader.open(t, sealed).Documents, 1)
 }
 
-// TestZeroKnowledgeIsReportedToTheCaller: Session.ZeroKnowledge says which kind
+// TestZeroKnowledgeIsReportedToTheCaller: Responder.ZeroKnowledge says which kind
 // of presentation was made, for both outcomes.
 //
 // The app shows the user what happened, and cannot work it out for itself: the
@@ -427,7 +427,7 @@ func TestZeroKnowledgeIsReportedToTheCaller(t *testing.T) {
 	t.Run("true when a proof was made", func(t *testing.T) {
 		reader := newReaderSide(t)
 		wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-		session := &Session{
+		session := &Responder{
 			Discloser: wallet,
 			ZkSystems: mdoc.NewZkSystemRepository(&fakeProver{specs: []mdoc.ZkSystemSpec{zkTestSpecFor(1)}}),
 			Now:       func() time.Time { return time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC) },
@@ -449,7 +449,7 @@ func TestZeroKnowledgeIsReportedToTheCaller(t *testing.T) {
 		// be mislabelled, because the request looks identical to the one above.
 		reader := newReaderSide(t)
 		wallet := &fakeDiscloser{answer: []Selection{{DocType: avDocType, Document: document, Signer: holder}}}
-		session := &Session{Discloser: wallet}
+		session := &Responder{Discloser: wallet}
 
 		sealed, err := session.Respond(Request{
 			DeviceRequest: encodeRequest(t, zkItemsRequest(t, avDocType, avNameSpace,
