@@ -1,4 +1,4 @@
-package client
+package isomdoc
 
 import (
 	"encoding/base64"
@@ -11,10 +11,10 @@ import (
 	"github.com/privacybydesign/irmago/common/clientmodels"
 	"github.com/privacybydesign/irmago/eudi"
 	"github.com/privacybydesign/irmago/eudi/credentials/mdoc"
-	"github.com/privacybydesign/irmago/eudi/isomdoc"
 	"github.com/privacybydesign/irmago/eudi/openid4vp"
+	"github.com/privacybydesign/irmago/eudi/openid4vp/dcql"
 	"github.com/privacybydesign/irmago/eudi/services"
-	"github.com/privacybydesign/irmago/eudi/storage/db"
+	"github.com/privacybydesign/irmago/eudi/storage"
 )
 
 // ============================================================
@@ -43,14 +43,109 @@ import (
 // and an app that wants to tell the user which of the two happened has to read it.
 // Ignoring it costs nothing beyond that.
 
-// isoMdocSession drives one org-iso-mdoc exchange.
+// Handler is the callback interface for the org-iso-mdoc session lifecycle, the
+// counterpart of openid4vp.Handler.
+type Handler interface {
+	Failure(err *clientmodels.SessionError)
+	// Dismissed reports a session that ended without disclosing anything: the
+	// user refused, the app dismissed it, or nothing asked for could be served.
+	Dismissed()
+	// DeliverDcApiResponse hands the sealed response back to the platform. Called
+	// before Success or Dismissed, since a refusal is a response too.
+	DeliverDcApiResponse(response string)
+	// Success reports a disclosure. logs are the entries for the activity log,
+	// zeroKnowledge says whether it was a proof, and disclosureDuration is the
+	// time from consent to sealed response, zero when unmeasured.
+	Success(logs []clientmodels.LogCredential, zeroKnowledge bool, disclosureDuration time.Duration)
+	RequestPermission(
+		plan *clientmodels.DisclosurePlan,
+		requestor *clientmodels.TrustedParty,
+		callback PermissionHandler,
+	)
+}
+
+// PermissionHandler is the callback the UI invokes after the user grants or
+// denies permission. The choices go back unconverted, because the discloser maps
+// them to DCQL queries itself: it holds the query ids from the plan it built.
+type PermissionHandler func(granted bool, choices []clientmodels.DisclosureDisconSelection)
+
+// SessionDismisser allows dismissing the session it was obtained for.
+type SessionDismisser interface {
+	Dismiss()
+}
+
+// Client drives org-iso-mdoc sessions. Built once per wallet.
+type Client struct {
+	queries    *dcql.DcqlHandler
+	instances  *services.MdocInstanceSelector
+	deviceKeys DeviceKeyBinder
+	verifier   *mdoc.Verifier
+	zkSystems  *mdoc.ZkSystemRepository
+	authorizer ReaderAuthorizer
+	storage    storage.Storage
+	locale     *clientmodels.CurrentLocale
+}
+
+// NewClient builds the client from the same machinery the OpenID4VP path uses:
+// the same DCQL handlers search the same credentials, the same instance selector
+// spends them, and the same binder resolves the device key. A second
+// implementation of any of those is how a property that holds on one transport
+// stops holding on the other. See wallet.go.
+//
+// verifier checks readerAuth against the wallet's VERIFIER trust model — the
+// same anchors that authenticate an OpenID4VP relying party — rather than the
+// issuer one. A request from a reader this wallet cannot authenticate is not
+// served: that policy mirrors OpenID4VP's, where an authorization request whose
+// verifier cannot be authenticated never reaches a consent screen, and it is the
+// wallet's own choice rather than something 18013-5 requires. See
+// mdoc.VerifyReaderAuth.
+//
+// zkSystems is nil when the application registered no prover. Nil is the
+// ordinary case, not an error: it routes an AV request to the plain A.6
+// presentation instead of failing it. The responder reads the reader's
+// zkRequest either way and takes the ZK branch only when a prover is present, so
+// nothing on this path knows or cares which kind of build it is in.
+func NewClient(
+	queries *dcql.DcqlHandler,
+	instances *services.MdocInstanceSelector,
+	deviceKeys DeviceKeyBinder,
+	verifier *mdoc.Verifier,
+	zkSystems *mdoc.ZkSystemRepository,
+	authorizer ReaderAuthorizer,
+	storage storage.Storage,
+	locale *clientmodels.CurrentLocale,
+) *Client {
+	return &Client{
+		queries:    queries,
+		instances:  instances,
+		deviceKeys: deviceKeys,
+		verifier:   verifier,
+		zkSystems:  zkSystems,
+		authorizer: authorizer,
+		storage:    storage,
+		locale:     locale,
+	}
+}
+
+// NewDcApiSession starts an org-iso-mdoc exchange on its own goroutine and
+// returns a dismisser bound to it. data is the request the platform delivered
+// and origin the caller it authenticated.
+func (c *Client) NewDcApiSession(data []byte, origin string, handler Handler) SessionDismisser {
+	iso := newIsomdocSession(handler)
+	iso.discloser = NewWalletDiscloser(c.queries, c.instances, c.deviceKeys, iso).
+		WithReaderAuthorizer(c.authorizer)
+	go iso.run(c, data, origin)
+	return iso
+}
+
+// isomdocSession drives one org-iso-mdoc exchange.
 //
 // It owns the park-for-consent handshake, which is the only stateful part: the
-// exchange itself runs to completion inside isomdoc.Responder.Respond, and that
-// call blocks on the wallet's Disclose, which blocks on the user.
-type isoMdocSession struct {
-	session   *session
-	discloser *isomdoc.WalletDiscloser
+// exchange itself runs to completion inside Responder.Respond, and that call
+// blocks on the wallet's Disclose, which blocks on the user.
+type isomdocSession struct {
+	handler   Handler
+	discloser *WalletDiscloser
 
 	// answers carries the user's verdict to the parked goroutine. Buffered so
 	// nobody blocks, mirroring openid4vpSession.
@@ -75,6 +170,10 @@ type isoMdocSession struct {
 	// from the request instead would measure how long the user spent reading the
 	// screen, which is the dominant term and tells us nothing.
 	consentAt time.Time
+}
+
+func newIsomdocSession(handler Handler) *isomdocSession {
+	return &isomdocSession{handler: handler, answers: make(chan *isoMdocConsentAnswer, 1)}
 }
 
 // consentVerdict is what the user decided about a disclosure.
@@ -110,68 +209,26 @@ type isoMdocConsentAnswer struct {
 	choices []clientmodels.DisclosureDisconSelection
 }
 
-// newIsoMdocSession starts the exchange on its own goroutine and returns a
-// dismisser bound to it.
-func (client *Client) newIsoMdocSession(
-	data []byte,
-	origin string,
-	session *session,
-) *isoMdocSession {
-	iso := &isoMdocSession{
-		session: session,
-		answers: make(chan *isoMdocConsentAnswer, 1),
-	}
-
-	// The wallet behind the session, built from the same machinery the OpenID4VP
-	// path uses: the same DCQL handlers search the same credentials, the same
-	// instance selector spends them, and the same binder resolves the device key.
-	// A second implementation of any of those is how a property that holds on one
-	// transport stops holding on the other. See eudi/isomdoc/wallet.go.
-	iso.discloser = isomdoc.NewWalletDiscloser(
-		client.openid4vpClient.DcqlHandler(),
-		services.NewMdocInstanceSelector(db.NewMdocStore(client.eudiStorage.Db())),
-		services.NewMdocDeviceKeyBinder(db.NewMdocDeviceKeyStore(client.eudiStorage.Db())),
-		iso,
-	).WithReaderAuthorizer(schemeReaderAuthorizer{validators: &openid4vp.DefaultQueryValidatorFactory{}})
-
-	session.isoMdocSession = iso
-	go iso.run(client, data, origin)
-	return iso
-}
-
-// run performs the whole exchange and reports its outcome on the session state.
-func (iso *isoMdocSession) run(client *Client, data []byte, origin string) {
+// run performs the whole exchange and reports its outcome to the handler.
+func (iso *isomdocSession) run(c *Client, data []byte, origin string) {
 	// Released on every path out, including the successful one, where releasing
 	// what Commit already spent is a no-op. Respond releases too; this covers the
 	// paths that never reach it.
 	defer iso.discloser.Release()
 
-	request, err := isomdoc.RequestFromDcApi(data, origin)
+	request, err := RequestFromDcApi(data, origin)
 	if err != nil {
 		iso.fail("org-iso-mdoc: %v", err)
 		return
 	}
 
-	// Reader authentication is verified against the wallet's VERIFIER trust
-	// model — the same anchors that authenticate an OpenID4VP relying party —
-	// rather than the issuer one. A request from a reader this wallet cannot
-	// authenticate is not served: that policy mirrors OpenID4VP's, where an
-	// authorization request whose verifier cannot be authenticated never reaches
-	// a consent screen, and it is the wallet's own choice rather than something
-	// 18013-5 requires. See mdoc.VerifyReaderAuth.
-	// ZkSystems is whatever the application passed to client.New,
-	// and nil when it registered nothing. Nil is the ordinary case, not an error:
-	// it routes an AV request to the plain A.6 presentation instead of failing
-	// it. The session reads the reader's zkRequest either way and takes the ZK
-	// branch only when a prover is present, so nothing on this path knows or
-	// cares which kind of build it is in.
-	mdocSession := &isomdoc.Responder{
-		Verifier:  mdoc.NewVerifierFromTrustSource(&client.openid4vpClient.Configuration.Verifiers),
+	responder := &Responder{
+		Verifier:  c.verifier,
 		Discloser: iso.discloser,
-		ZkSystems: client.zkSystems,
+		ZkSystems: c.zkSystems,
 	}
 
-	sealed, err := mdocSession.Respond(request)
+	sealed, err := responder.Respond(request)
 	if err != nil {
 		iso.fail("org-iso-mdoc: %v", err)
 		return
@@ -186,7 +243,19 @@ func (iso *isoMdocSession) run(client *Client, data []byte, origin string) {
 	// Handed back to the platform the same way an OpenID4VP DC API response is,
 	// on the same state field, so the app returns it without knowing which
 	// protocol produced it.
-	iso.session.State.DcApiResponse = response
+	iso.handler.DeliverDcApiResponse(response)
+
+	// The wallet's own latency, tap to sealed response: candidate selection,
+	// deviceAuth, the ZK proof when one is made -- which dominates, and which
+	// includes decompressing and parsing the matched circuit, deferred to here
+	// by the startup cache -- and the HPKE seal. Logged rather than measured
+	// from two log lines so the number survives log filtering and carries no
+	// clock skew between them.
+	var disclosureDuration time.Duration
+	if !iso.consentAt.IsZero() {
+		disclosureDuration = time.Since(iso.consentAt)
+		eudi.Logger.Infof("org-iso-mdoc: disclosure completed %v after consent", disclosureDuration.Round(time.Millisecond))
+	}
 
 	// A refusal is a well-formed response, not a failure: 8.3.2.1.2.2 expresses
 	// "you cannot have this" as status 0 with a documentError per document, so
@@ -200,33 +269,8 @@ func (iso *isoMdocSession) run(client *Client, data []byte, origin string) {
 	// for could be served. Neither is a success, and Dismissed is what the
 	// OpenID4VP path reports when a user declines, so the app's existing handling
 	// for it applies unchanged.
-	disclosedSomething := outcomeOf(len(iso.discloser.Disclosed())) == clientmodels.Status_Success
-	if disclosedSomething {
-		// Reported so the app can say which kind of presentation was made. Read
-		// from the session rather than inferred from the request: a reader that
-		// offers circuits still gets the plain fallback when none of them matches.
-		iso.session.State.ZeroKnowledge = mdocSession.ZeroKnowledge
-		// The same span the line below logs, handed to the app so it can say how
-		// long the proof took on the screen that follows. Zero when the consent
-		// callback never ran, which omitempty then drops.
-		if !iso.consentAt.IsZero() {
-			iso.session.State.DisclosureDurationMs = time.Since(iso.consentAt).Milliseconds()
-		}
-		iso.session.State.Status = clientmodels.Status_Success
-	} else {
-		iso.session.State.Status = clientmodels.Status_Dismissed
-	}
-	// The wallet's own latency, tap to sealed response: candidate selection,
-	// deviceAuth, the ZK proof when one is made -- which dominates, and which
-	// includes decompressing and parsing the matched circuit, deferred to here
-	// by the startup cache -- and the HPKE seal. Logged rather than measured
-	// from two log lines so the number survives log filtering and carries no
-	// clock skew between them.
-	if !iso.consentAt.IsZero() {
-		eudi.Logger.Infof("org-iso-mdoc: disclosure completed %v after consent", time.Since(iso.consentAt).Round(time.Millisecond))
-	}
-
-	// Only for a session that actually disclosed, matching OpenID4VP: a request
+	//
+	// The disclosure log follows the same answer, matching OpenID4VP: a request
 	// the wallet refuses, a permission the user denies and a session the app
 	// dismisses all leave no disclosure log there, and an org-iso-mdoc exchange
 	// that returns nothing but documentErrors is the same event wearing ISO's
@@ -240,42 +284,31 @@ func (iso *isoMdocSession) run(client *Client, data []byte, origin string) {
 	// set. The question is whether the disclosure happened, not how much of it
 	// travelled -- and org-iso-mdoc has no optional sets, so here the two
 	// coincide.
-	if disclosedSomething {
-		iso.logDisclosure(client)
+	if outcomeOf(len(iso.discloser.Disclosed())) != clientmodels.Status_Success {
+		iso.handler.Dismissed()
+		return
 	}
-	iso.session.finish()
+	// ZeroKnowledge is read from the responder rather than inferred from the
+	// request: a reader that offers circuits still gets the plain fallback when
+	// none of them matches.
+	iso.handler.Success(iso.logCredentials(c), responder.ZeroKnowledge, disclosureDuration)
 }
 
-// logDisclosure records the session in the activity log, as the OpenID4VP path
-// does on its own success.
+// logCredentials builds the activity log entries for what was disclosed.
 //
-// Logged even when nothing was disclosed -- the user refused, or an
-// unauthenticated reader was entitled to nothing -- for the same reason the
-// OpenID4VP path does: the user should be able to see which verifier they had a
-// session with, whether or not it got anything.
-//
-// It matters more here than there. A zero-knowledge presentation is designed to
-// be unlinkable and reveals nothing to anyone observing it, so this log is the
-// only place the user will ever be able to see that they proved their age to
-// somebody. A session that completed silently would be, to them, a session that
-// never happened.
-//
-// A failure to log does not fail the session: the response has already been
-// sealed and the verifier is waiting on it, and losing the record is worse than
-// nothing but far better than losing the disclosure the user just approved.
-func (iso *isoMdocSession) logDisclosure(client *Client) {
-	locale := client.locale()
+// It matters more here than on OpenID4VP. A zero-knowledge presentation is
+// designed to be unlinkable and reveals nothing to anyone observing it, so this
+// log is the only place the user will ever be able to see that they proved
+// their age to somebody. A session that completed silently would be, to them, a
+// session that never happened.
+func (iso *isomdocSession) logCredentials(c *Client) []clientmodels.LogCredential {
+	locale := c.locale.Get()
 	logs := make([]clientmodels.LogCredential, 0, len(iso.discloser.Disclosed()))
 	for _, disclosed := range iso.discloser.Disclosed() {
 		logs = append(logs, services.BuildMdocLogCredential(
-			client.eudiStorage, disclosed.Batch, disclosed.ClaimPaths, disclosed.Claims, locale))
+			c.storage, disclosed.Batch, disclosed.ClaimPaths, disclosed.Claims, locale))
 	}
-
-	logService := services.NewEudiLogService(client.eudiStorage, locale)
-	if err := logService.AddDisclosureLog(
-		clientmodels.Protocol_ISO18013_5, iso.session.State.Requestor, logs); err != nil {
-		eudi.Logger.Errorf("failed to store org-iso-mdoc disclosure log: %v", err)
-	}
+	return logs
 }
 
 // dcApiResponseData builds the `data` member the app hands back to the platform.
@@ -296,7 +329,7 @@ func (iso *isoMdocSession) logDisclosure(client *Client) {
 //
 // "Where Base64EncryptedResponse contains the cbor encoded EncryptedResponse […]
 // as a base64-url-without-padding string." Which is what RawURLEncoding emits.
-func dcApiResponseData(sealed isomdoc.DCAPIEncryptedResponse) (string, error) {
+func dcApiResponseData(sealed DCAPIEncryptedResponse) (string, error) {
 	// MarshalCBOR is DCAPIEncryptedResponse's own and writes the envelope; this is
 	// not a struct encode.
 	encoded, err := cbor.Marshal(sealed)
@@ -313,36 +346,24 @@ func dcApiResponseData(sealed isomdoc.DCAPIEncryptedResponse) (string, error) {
 	return string(data), nil
 }
 
-func (iso *isoMdocSession) fail(message string, args ...any) {
+func (iso *isomdocSession) fail(message string, args ...any) {
 	eudi.Logger.Errorf(message, args...)
-	iso.session.State.Status = clientmodels.Status_Error
-	iso.session.State.Error = &clientmodels.SessionError{
+	iso.handler.Failure(&clientmodels.SessionError{
 		WrappedError: fmt.Sprintf(message, args...),
-	}
-	iso.session.finish()
+	})
 }
 
 // RequestConsent shows the reader's request and parks until the user answers.
 //
-// Implements isomdoc.ConsentHandler. Returning no choices is a refusal and is
-// expected rather than exceptional: it produces a response carrying documentErrors
-// rather than a failed session, which is what an mdoc says when it is not
-// answering.
-func (iso *isoMdocSession) RequestConsent(
-	request isomdoc.ConsentRequest,
-) ([]clientmodels.DisclosureDisconSelection, error) {
+// Implements ConsentHandler. Returning no choices is a refusal and is expected
+// rather than exceptional: it produces a response carrying documentErrors rather
+// than a failed session, which is what an mdoc says when it is not answering.
+func (iso *isomdocSession) RequestConsent(request ConsentRequest) ([]clientmodels.DisclosureDisconSelection, error) {
 	// Dismissed before the window opened. Answering with a refusal rather than an
 	// error keeps a user who backed out from seeing a failure screen.
 	if iso.dismissed.Load() {
 		return nil, nil
 	}
-
-	state := iso.session.State
-	state.Status = clientmodels.Status_RequestPermission
-	state.Type = clientmodels.Type_Disclosure
-	state.Protocol = clientmodels.Protocol_ISO18013_5
-	state.Requestor = iso.requestor(request)
-	state.DisclosurePlan = request.Plan
 
 	iso.awaiting.Store(true)
 
@@ -364,7 +385,10 @@ func (iso *isoMdocSession) RequestConsent(
 		return nil, nil
 	}
 
-	iso.session.dispatchState()
+	requestor := iso.requestor(request)
+	iso.handler.RequestPermission(request.Plan, &requestor, func(granted bool, choices []clientmodels.DisclosureDisconSelection) {
+		iso.answer(consentVerdictFrom(granted), choices)
+	})
 
 	answer := <-iso.answers
 	iso.awaiting.Store(false)
@@ -389,7 +413,7 @@ func (iso *isoMdocSession) RequestConsent(
 // proves that some certificate chained to a trusted anchor, never that it
 // belongs to this origin. Conflating the two would let a trusted reader lend
 // its badge to any origin that replayed its request.
-func (iso *isoMdocSession) requestor(request isomdoc.ConsentRequest) clientmodels.TrustedParty {
+func (iso *isomdocSession) requestor(request ConsentRequest) clientmodels.TrustedParty {
 	origin := request.Origin
 	party := *openid4vp.UnsignedDcApiRequestor(origin)
 	party.Origin = &origin
@@ -401,7 +425,7 @@ func (iso *isoMdocSession) requestor(request isomdoc.ConsentRequest) clientmodel
 // Returns false when nobody is parked, which is how a duplicate answer, or one
 // arriving after the session already unwound, is dropped rather than left to block
 // on a channel no goroutine will read.
-func (iso *isoMdocSession) answer(verdict consentVerdict, choices []clientmodels.DisclosureDisconSelection) bool {
+func (iso *isomdocSession) answer(verdict consentVerdict, choices []clientmodels.DisclosureDisconSelection) bool {
 	if !iso.awaiting.CompareAndSwap(true, false) {
 		return false
 	}
@@ -411,7 +435,7 @@ func (iso *isoMdocSession) answer(verdict consentVerdict, choices []clientmodels
 
 // Dismiss dismisses this session. A dismissal is a denial, so it travels the same
 // channel the user's own "no" does.
-func (iso *isoMdocSession) Dismiss() {
+func (iso *isomdocSession) Dismiss() {
 	iso.dismissed.Store(true)
 	iso.answer(consentDenied, nil)
 }

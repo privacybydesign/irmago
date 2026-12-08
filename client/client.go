@@ -23,6 +23,7 @@ import (
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc/typemetadata"
 	"github.com/privacybydesign/irmago/eudi/credentials/statuslist"
 	"github.com/privacybydesign/irmago/eudi/credentials/vcdmsdjwt"
+	"github.com/privacybydesign/irmago/eudi/isomdoc"
 	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
 	"github.com/privacybydesign/irmago/eudi/openid4vci"
 	"github.com/privacybydesign/irmago/eudi/openid4vp"
@@ -51,6 +52,7 @@ type Client struct {
 	irmaSdjwtStorage  irmaclient.SdJwtVcStorage
 	eudiConf          *eudi.Configuration
 	openid4vpClient   *openid4vp.Client
+	isomdocClient     *isomdoc.Client
 	openid4vciClient  *openid4vci.Client
 	irmaClient        *irmaclient.IrmaClient
 	logsStorage       irmaclient.LogsStorage
@@ -355,6 +357,18 @@ func New(
 	client.imageBackfill.Request(currentLocale.Get())
 
 	client.registerZkProver(zkProver)
+
+	// After registerZkProver, which decides whether there are ZK systems at all.
+	client.isomdocClient = isomdoc.NewClient(
+		openid4vpClient.DcqlHandler(),
+		services.NewMdocInstanceSelector(db.NewMdocStore(eudiStorage.Db())),
+		services.NewMdocDeviceKeyBinder(db.NewMdocDeviceKeyStore(eudiStorage.Db())),
+		mdoc.NewVerifierFromTrustSource(&eudiConf.Verifiers),
+		client.zkSystems,
+		schemeReaderAuthorizer{validators: &openid4vp.DefaultQueryValidatorFactory{}},
+		eudiStorage,
+		currentLocale,
+	)
 
 	return client, nil
 }

@@ -1,18 +1,18 @@
-package client
+package isomdoc
 
 import (
 	"encoding/base64"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/privacybydesign/irmago/common/clientmodels"
-	"github.com/privacybydesign/irmago/eudi/isomdoc"
 	"github.com/stretchr/testify/require"
 )
 
-// These cover the two halves of the routing that do not need a wallet behind
+// These cover the two halves of the session that do not need a wallet behind
 // them: the shape handed back to the platform, and the park-for-consent
 // handshake. The exchange itself is tested in eudi/isomdoc.
 
@@ -24,20 +24,38 @@ const (
 	testPoll    = time.Millisecond
 )
 
-// newIsoMdocTestSession wires the least an isoMdocSession needs to dispatch and
-// finish, without a Client, storage or a real discloser.
-func newIsoMdocTestSession() (*isoMdocSession, *dispatchSpy) {
-	session, spy := newFinishTestSession()
-	iso := &isoMdocSession{
-		session: session,
-		answers: make(chan *isoMdocConsentAnswer, 1),
-	}
-	session.isoMdocSession = iso
-	return iso, spy
+// handlerSpy records the permission requests a session makes. The other Handler
+// methods are only reached from run, which these tests do not drive.
+type handlerSpy struct {
+	mu         sync.Mutex
+	requestors []clientmodels.TrustedParty
+	callback   PermissionHandler
 }
 
-func consentRequest() isomdoc.ConsentRequest {
-	return isomdoc.ConsentRequest{
+func (h *handlerSpy) Failure(*clientmodels.SessionError)                        {}
+func (h *handlerSpy) Dismissed()                                                {}
+func (h *handlerSpy) DeliverDcApiResponse(string)                               {}
+func (h *handlerSpy) Success([]clientmodels.LogCredential, bool, time.Duration) {}
+func (h *handlerSpy) RequestPermission(_ *clientmodels.DisclosurePlan, requestor *clientmodels.TrustedParty, callback PermissionHandler) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.requestors = append(h.requestors, *requestor)
+	h.callback = callback
+}
+
+func (h *handlerSpy) requests() []clientmodels.TrustedParty {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]clientmodels.TrustedParty(nil), h.requestors...)
+}
+
+func newIsoMdocTestSession() (*isomdocSession, *handlerSpy) {
+	spy := &handlerSpy{}
+	return newIsomdocSession(spy), spy
+}
+
+func consentRequest() ConsentRequest {
+	return ConsentRequest{
 		Origin: "https://verifier.example.com",
 		Plan:   &clientmodels.DisclosurePlan{},
 	}
@@ -47,7 +65,7 @@ func consentRequest() isomdoc.ConsentRequest {
 // JSON `data` member for OpenID4VP. Handing back a bare string here would make the
 // app branch on protocol to return it.
 func TestDcApiResponseDataIsAJsonObject(t *testing.T) {
-	sealed := isomdoc.DCAPIEncryptedResponse{
+	sealed := DCAPIEncryptedResponse{
 		Enc:        []byte{0x04, 0x01, 0x02},
 		CipherText: []byte{0xaa, 0xbb},
 	}
@@ -66,14 +84,15 @@ func TestDcApiResponseDataIsAJsonObject(t *testing.T) {
 
 	// It must be the ["dcapi", {...}] envelope, not a bare struct encode: a
 	// verifier decoding the envelope would reject the latter.
-	var roundTripped isomdoc.DCAPIEncryptedResponse
+	var roundTripped DCAPIEncryptedResponse
 	require.NoError(t, cbor.Unmarshal(raw, &roundTripped))
 	require.Equal(t, sealed.Enc, roundTripped.Enc)
 	require.Equal(t, sealed.CipherText, roundTripped.CipherText)
 }
 
 // TestRequestConsentParksAndReturnsTheAnswer is the handshake: the plan reaches
-// the UI, the session blocks, and the user's choices come back to the discloser.
+// the UI, the session blocks, and the user's choices come back to the discloser
+// through the callback the handler was given.
 func TestRequestConsentParksAndReturnsTheAnswer(t *testing.T) {
 	iso, spy := newIsoMdocTestSession()
 
@@ -88,19 +107,17 @@ func TestRequestConsentParksAndReturnsTheAnswer(t *testing.T) {
 		done <- choices
 	}()
 
-	// Deliver once the session is actually parked, so the test exercises the
-	// handshake rather than the buffered channel.
-	require.Eventually(t, iso.awaiting.Load, testTimeout, testPoll)
-	require.True(t, iso.answer(consentGranted, granted))
+	// Deliver once the permission request reached the handler, so the test
+	// exercises the handshake rather than the buffered channel.
+	require.Eventually(t, func() bool { return len(spy.requests()) == 1 }, testTimeout, testPoll)
+	require.True(t, iso.awaiting.Load())
+	spy.callback(true, granted)
 	require.Equal(t, granted, <-done)
 
-	require.Equal(t, []clientmodels.SessionStatus{clientmodels.Status_RequestPermission}, spy.statuses)
-	require.Equal(t, clientmodels.Protocol_ISO18013_5, iso.session.State.Protocol,
-		"the app is told which exchange it is showing")
 	// Nothing in an org-iso-mdoc request names the caller, so the authenticated
 	// origin stands in as an unverified name — the same rendering the OpenID4VP
 	// DC API path gives an unsigned request.
-	requestor := iso.session.State.Requestor
+	requestor := spy.requests()[0]
 	require.Equal(t, "https://verifier.example.com", requestor.Name,
 		"the origin is the one fact there is to show, and an unverified name beats no name")
 	require.NotNil(t, requestor.Origin)
@@ -159,7 +176,7 @@ func TestDismissBeforeTheWindowOpensRefuses(t *testing.T) {
 	choices, err := iso.RequestConsent(consentRequest())
 	require.NoError(t, err, "backing out is a refusal, not a failure")
 	require.Empty(t, choices)
-	require.Empty(t, spy.statuses, "no permission screen is dispatched for a dismissed session")
+	require.Empty(t, spy.requests(), "no permission screen is requested for a dismissed session")
 }
 
 // TestDismissWhileParkedIsADenial: a dismissal travels the same channel the
@@ -224,19 +241,4 @@ func TestConsentStampsWhenTheUserAnswered(t *testing.T) {
 	require.False(t, iso.consentAt.IsZero(),
 		"the stamp the reported disclosure duration is measured from")
 	require.WithinDuration(t, time.Now(), iso.consentAt, testTimeout)
-}
-
-// TestDisclosureDurationOmittedWhenUnmeasured: omitempty has to drop an unset
-// duration rather than hand the app a zero, which it would render as a proof
-// that took no time. A disclosure genuinely completing inside a millisecond is
-// not a case this transport has: the proof alone is seconds.
-func TestDisclosureDurationOmittedWhenUnmeasured(t *testing.T) {
-	measured, err := json.Marshal(clientmodels.SessionState{DisclosureDurationMs: 1234})
-	require.NoError(t, err)
-	require.Contains(t, string(measured), `"disclosure_duration_ms":1234`)
-
-	unmeasured, err := json.Marshal(clientmodels.SessionState{})
-	require.NoError(t, err)
-	require.NotContains(t, string(unmeasured), "disclosure_duration_ms",
-		"a zero must not reach the app as a measurement")
 }
