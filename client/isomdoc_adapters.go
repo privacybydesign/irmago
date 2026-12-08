@@ -29,10 +29,8 @@ func (a *isomdocSessionAdapter) DeliverDcApiResponse(response string) {
 	a.session.State.DcApiResponse = response
 }
 
-// Success stores the disclosure log before finishing. A failure to log does not
-// fail the session: the response has already been sealed and the verifier is
-// waiting on it, and losing the record is worse than nothing but far better than
-// losing the disclosure the user just approved.
+// A failed log write does not fail the session: the response is already sealed
+// and on its way to the verifier.
 func (a *isomdocSessionAdapter) Success(logs []clientmodels.LogCredential, zeroKnowledge bool, disclosureDuration time.Duration) {
 	a.session.State.ZeroKnowledge = zeroKnowledge
 	// Zero when the consent callback never ran, which omitempty then drops.

@@ -12,20 +12,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These cover the two halves of the session that do not need a wallet behind
-// them: the shape handed back to the platform, and the park-for-consent
-// handshake. The exchange itself is tested in eudi/isomdoc.
+// The response shape and the park-for-consent handshake; the exchange itself is
+// tested in session_test.go.
 
-// testTimeout and testPoll bound the waits for the session goroutine to park.
-// Generous, because a loaded CI machine scheduling a goroutine late is not a
-// defect; the test fails on a handshake that never happens, not on a slow one.
+// Generous: a loaded CI machine scheduling a goroutine late is not a defect.
 const (
 	testTimeout = 2 * time.Second
 	testPoll    = time.Millisecond
 )
 
-// handlerSpy records the permission requests a session makes. The other Handler
-// methods are only reached from run, which these tests do not drive.
+// handlerSpy records permission requests; the other methods are only reached
+// from run, which these tests do not drive.
 type handlerSpy struct {
 	mu         sync.Mutex
 	requestors []clientmodels.TrustedParty
@@ -61,9 +58,7 @@ func consentRequest() ConsentRequest {
 	}
 }
 
-// TestDcApiResponseDataIsAJsonObject: SessionState.DcApiResponse already carries a
-// JSON `data` member for OpenID4VP. Handing back a bare string here would make the
-// app branch on protocol to return it.
+// A JSON object like OpenID4VP's, so the app needs no branch on protocol.
 func TestDcApiResponseDataIsAJsonObject(t *testing.T) {
 	sealed := DCAPIEncryptedResponse{
 		Enc:        []byte{0x04, 0x01, 0x02},
@@ -82,17 +77,13 @@ func TestDcApiResponseDataIsAJsonObject(t *testing.T) {
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	require.NoError(t, err, "the value is base64url")
 
-	// It must be the ["dcapi", {...}] envelope, not a bare struct encode: a
-	// verifier decoding the envelope would reject the latter.
+	// The ["dcapi", {...}] envelope, not a bare struct encode.
 	var roundTripped DCAPIEncryptedResponse
 	require.NoError(t, cbor.Unmarshal(raw, &roundTripped))
 	require.Equal(t, sealed.Enc, roundTripped.Enc)
 	require.Equal(t, sealed.CipherText, roundTripped.CipherText)
 }
 
-// TestRequestConsentParksAndReturnsTheAnswer is the handshake: the plan reaches
-// the UI, the session blocks, and the user's choices come back to the discloser
-// through the callback the handler was given.
 func TestRequestConsentParksAndReturnsTheAnswer(t *testing.T) {
 	iso, spy := newIsoMdocTestSession()
 
@@ -107,16 +98,12 @@ func TestRequestConsentParksAndReturnsTheAnswer(t *testing.T) {
 		done <- choices
 	}()
 
-	// Deliver once the permission request reached the handler, so the test
-	// exercises the handshake rather than the buffered channel.
+	// Answer only once parked, to test the handshake and not the buffered channel.
 	require.Eventually(t, func() bool { return len(spy.requests()) == 1 }, testTimeout, testPoll)
 	require.True(t, iso.awaiting.Load())
 	spy.callback(true, granted)
 	require.Equal(t, granted, <-done)
 
-	// Nothing in an org-iso-mdoc request names the caller, so the authenticated
-	// origin stands in as an unverified name — the same rendering the OpenID4VP
-	// DC API path gives an unsigned request.
 	requestor := spy.requests()[0]
 	require.Equal(t, "https://verifier.example.com", requestor.Name,
 		"the origin is the one fact there is to show, and an unverified name beats no name")
@@ -127,9 +114,6 @@ func TestRequestConsentParksAndReturnsTheAnswer(t *testing.T) {
 		"reader auth proves a certificate chained to an anchor, not that it belongs to this origin")
 }
 
-// TestRequestConsentRefusalIsNotAnError: a user declining returns no choices and
-// no error, which the session turns into a response carrying documentErrors
-// rather than into a failure.
 func TestRequestConsentRefusalIsNotAnError(t *testing.T) {
 	iso, _ := newIsoMdocTestSession()
 
@@ -145,9 +129,6 @@ func TestRequestConsentRefusalIsNotAnError(t *testing.T) {
 	require.Empty(t, <-done)
 }
 
-// TestAnswerIsExclusive: a second answer, or one arriving after the session
-// unwound, has nowhere to go. Delivering it anyway would block on a channel no
-// goroutine will read.
 func TestAnswerIsExclusive(t *testing.T) {
 	iso, _ := newIsoMdocTestSession()
 
@@ -165,9 +146,7 @@ func TestAnswerIsExclusive(t *testing.T) {
 	require.False(t, iso.answer(consentGranted, nil), "the window closed with the first answer")
 }
 
-// TestDismissBeforeTheWindowOpensRefuses: a dismissal can arrive while the
-// request is still being parsed and the reader authenticated. Showing a consent
-// screen afterwards would ask about a session the user already left.
+// A dismissal can arrive while the request is still being parsed.
 func TestDismissBeforeTheWindowOpensRefuses(t *testing.T) {
 	iso, spy := newIsoMdocTestSession()
 
@@ -179,8 +158,6 @@ func TestDismissBeforeTheWindowOpensRefuses(t *testing.T) {
 	require.Empty(t, spy.requests(), "no permission screen is requested for a dismissed session")
 }
 
-// TestDismissWhileParkedIsADenial: a dismissal travels the same channel the
-// user's own "no" does.
 func TestDismissWhileParkedIsADenial(t *testing.T) {
 	iso, _ := newIsoMdocTestSession()
 
@@ -195,15 +172,8 @@ func TestDismissWhileParkedIsADenial(t *testing.T) {
 	require.Empty(t, <-done)
 }
 
-// TestRefusalIsNotReportedAsSuccess: an exchange that disclosed nothing is
-// Dismissed, not Success -- and writes no disclosure log, since run gates both
-// on this one predicate.
-//
-// The distinction is invisible below this point. A refusal is a well-formed
-// response -- 8.3.2.1.2.2 expresses it as status 0 with a documentError per
-// document -- so it is built, sealed and delivered exactly like a disclosure,
-// and Respond returns no error for either. Reporting Success for both told a
-// user who had just declined that their data had been shared.
+// Respond returns no error for a refusal either, so this predicate is all that
+// keeps a success screen (and a disclosure log) from a user who declined.
 func TestRefusalIsNotReportedAsSuccess(t *testing.T) {
 	require.Equal(t, clientmodels.Status_Dismissed, outcomeOf(0),
 		"nothing left the wallet: the user refused, or nothing asked for could be served")
@@ -211,19 +181,11 @@ func TestRefusalIsNotReportedAsSuccess(t *testing.T) {
 	require.Equal(t, clientmodels.Status_Success, outcomeOf(2),
 		"a request answered from two credentials is still one successful disclosure")
 
-	// The activity log follows the same answer. OpenID4VP writes no disclosure
-	// log for a request the wallet refuses, a permission the user denies or a
-	// session the app dismisses, and an org-iso-mdoc exchange returning nothing
-	// but documentErrors is that same event: an entry claiming a disclosure
-	// happened, listing nothing, is worse than no entry, because this log is the
-	// only record the user has of a presentation that is otherwise unlinkable.
 	require.NotEqual(t, clientmodels.Status_Success, outcomeOf(0),
 		"run logs the disclosure only when this says Success")
 }
 
-// TestConsentStampsWhenTheUserAnswered: the duration the app shows on the
-// zero-knowledge feedback screen is measured from this stamp, so a granted
-// consent that fails to set it reports a proof that took no time at all.
+// The disclosure duration the app shows is measured from this stamp.
 func TestConsentStampsWhenTheUserAnswered(t *testing.T) {
 	iso, _ := newIsoMdocTestSession()
 	require.True(t, iso.consentAt.IsZero(), "nothing has been answered yet")
