@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DisclosurePlan.disclosure_choices_overview` and `issue_during_disclosure`, with `DisclosurePickOne`, `DisclosureBundle`, `ObtainableBundle`, `IssuanceStep` and `IssuanceBundle`; the plan's `choices` replace them, and `issued_credential_ids` and `wrong_credential_issued` are on the plan itself.
 - `SessionPermissionInteractionPayload.disclosure_choices` and `DisclosureDisconSelection`, replaced by `choices`.
 
+### Fixed
+- The issuance log entry of an OpenID4VCI card names the card by the hash it is stored under, so the card's activity (`LogFilter.credential_hash`) shows its issuance. It was logged without a hash: the entry was written from the credentials as offered, before storing.
+- The log entries without a card hash are matched to the cards again once (`logs.hash-backfill.v2`), so OpenID4VCI cards issued before this fix get their issuance entry too. These matches are inferred, as those of the first backfill.
+
 ## [1.7.0] - 2026-12-02
 ### Added
 - `Credential` and `SelectableCredentialInstance` in `clientmodels` tell the app whether the scheme still issues the credential type: `deprecated` is true when the type or its issuer has a `DeprecatedSince` that has passed. The Yivi app can then say that such a credential cannot be renewed, without reading the scheme itself. `Configuration.CredentialTypeDeprecated` holds the rule, which IRMA disclosures already applied.

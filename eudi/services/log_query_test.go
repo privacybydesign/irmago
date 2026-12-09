@@ -318,6 +318,38 @@ func TestInferCredentialHashes(t *testing.T) {
 	require.ElementsMatch(t, []string{"only", ""}, hashOf("only@example.com"))
 }
 
+// An OpenID4VCI issuance logged without its card's hash, after the backfill
+// ran, gets the card when the backfill runs again under a new name.
+func TestInferCredentialHashes_NewNameRunsAgain(t *testing.T) {
+	svc := newTestLogServiceWithLocale(t, "en")
+	signed := int64(1_700_000_000)
+	card := &clientmodels.Credential{
+		CredentialId: "https://example.com/vct/email",
+		Hash:         "the-card",
+		IssuanceDate: &signed,
+		Attributes: []clientmodels.Attribute{{ClaimPath: []any{"email"},
+			Value: &clientmodels.AttributeValue{Type: clientmodels.AttributeType_String, String: strPtr("new@example.com")}}},
+	}
+	require.NoError(t, svc.InferCredentialHashes([]*clientmodels.Credential{card}, "backfill.v1"))
+
+	issued := emailCred("", "new@example.com", clientmodels.LogRole_Issued)
+	issued.IssuanceDate = &signed
+	require.NoError(t, svc.AddLog(LogWrite{Type: clientmodels.LogType_Issuance, Protocol: clientmodels.Protocol_OpenID4VCI,
+		Requestor: &clientmodels.TrustedParty{Id: "issuer"}, Credentials: []LogWriteCredential{issued}}))
+
+	cardEntries := func() []clientmodels.LogInfo {
+		return queryAll(t, svc, clientmodels.LogFilter{CredentialHash: "the-card"}, 10)
+	}
+	require.NoError(t, svc.InferCredentialHashes([]*clientmodels.Credential{card}, "backfill.v1"))
+	require.Empty(t, cardEntries(), "a name runs once")
+
+	require.NoError(t, svc.InferCredentialHashes([]*clientmodels.Credential{card}, "backfill.v2"))
+	entries := cardEntries()
+	require.Len(t, entries, 1)
+	require.Equal(t, clientmodels.LogType_Issuance, entries[0].Type)
+	require.Equal(t, clientmodels.HashConfidence_Inferred, entries[0].IssuanceLog.Credentials[0].HashConfidence)
+}
+
 // Entries written before the index columns existed are indexed on the first
 // query, so they page, filter and search like new ones.
 func TestQueryLogs_IndexesOlderEntries(t *testing.T) {

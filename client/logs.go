@@ -18,8 +18,10 @@ const (
 	// irmaLogsMigration moves the IRMA logs from bbolt into the SQL log.
 	irmaLogsMigration = "irma-logs-to-sql"
 	// logHashBackfill matches the log entries written before card hashes
-	// were recorded to the cards in the wallet.
-	logHashBackfill = "logs.hash-backfill.v1"
+	// were recorded to the cards in the wallet. v2 runs it again for the
+	// OpenID4VCI issuances that were logged without the stored card's hash;
+	// a wallet that ran v1 runs it once more.
+	logHashBackfill = "logs.hash-backfill.v2"
 	irmaLogSource   = "irma-bbolt"
 )
 
