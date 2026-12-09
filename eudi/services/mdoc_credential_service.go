@@ -49,6 +49,13 @@ func NewMdocCredentialService(
 
 var _ CredentialFormatStore = (*mdocCredentialService)(nil)
 
+func (s *mdocCredentialService) ContentHash(parsedCredentials []*ParsedCredential) (string, error) {
+	if len(parsedCredentials) == 0 || parsedCredentials[0].Mdoc == nil {
+		return "", fmt.Errorf("no mdoc to hash")
+	}
+	return mdocCredentialHash(parsedCredentials[0])
+}
+
 func (s *mdocCredentialService) DeleteByHash(hash string) error {
 	return s.store.DeleteBatchByHash(hash)
 }
@@ -179,7 +186,7 @@ func (s *mdocCredentialService) Store(
 
 	// The store replaces a batch with this hash, the same document issued
 	// before, in the transaction that stores this one.
-	hash, err := mdocCredentialHash(first)
+	hash, err := s.ContentHash(parsedCredentials)
 	if err != nil {
 		return err
 	}

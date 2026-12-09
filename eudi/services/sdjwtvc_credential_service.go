@@ -55,6 +55,22 @@ func NewSdJwtVcCredentialService(
 
 var _ CredentialFormatStore = (*sdJwtVcCredentialService)(nil)
 
+func (s *sdJwtVcCredentialService) ContentHash(parsedCredentials []*ParsedCredential) (string, error) {
+	if len(parsedCredentials) == 0 || parsedCredentials[0].SdJwtVc == nil {
+		return "", fmt.Errorf("no SD-JWT VC to hash")
+	}
+	first := parsedCredentials[0]
+	processedPayload, err := json.Marshal(first.SdJwtVc.ProcessedSdJwtPayload)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal processed SD-JWT payload: %w", err)
+	}
+	hash, err := hashForSdJwtVc(first.VerifiableCredentialType, first.IssuerIdentifier, processedPayload)
+	if err != nil {
+		return "", fmt.Errorf("failed to compute credential hash: %w", err)
+	}
+	return hash, nil
+}
+
 func (s *sdJwtVcCredentialService) DeleteByHash(hash string) error {
 	return s.store.DeleteBatchByHash(hash)
 }
@@ -223,9 +239,9 @@ func (s *sdJwtVcCredentialService) Store(
 	// replaces it in the transaction that stores this one: renewing is how a
 	// spent batch is topped up or a near-expiry one refreshed, since its claims
 	// do not change.
-	hash, err := hashForSdJwtVc(first.VerifiableCredentialType, first.IssuerIdentifier, processedPayload)
+	hash, err := s.ContentHash(parsedCredentials)
 	if err != nil {
-		return fmt.Errorf("failed to compute credential hash: %w", err)
+		return err
 	}
 
 	// Absent configuration is tolerated: everything read from it below is display

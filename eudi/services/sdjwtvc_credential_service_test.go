@@ -1695,3 +1695,29 @@ func TestGetCredentialMetadataList_DataURIClaimIsAnImage(t *testing.T) {
 	requireImage(t, byPath[clientmodels.ClaimPathKey([]any{"photo"})].Value, testPNGBase64, clientmodels.MimeTypePNG)
 	requireText(t, byPath[clientmodels.ClaimPathKey([]any{"given_name"})].Value, "Alice")
 }
+
+// ContentHash is the hash Store keeps the batch under: the issuance log names
+// the stored card by it.
+func TestContentHash_IsTheStoredBatchHash(t *testing.T) {
+	mock := &mockCredentialStore{}
+	svc := newServiceWithMocks(mock, filesystem.NewFileSystemStorage([32]byte{}, t.TempDir()))
+	parsed := wrapSdJwtVcs(newVc(), newVc())
+
+	hash, err := svc.ContentHash(parsed)
+	require.NoError(t, err)
+	require.NotEmpty(t, hash)
+
+	require.NoError(t, svc.Store(
+		parsed, "config-id",
+		newMinimalIssuerMetadata("config-id", metadata.CredentialFormatIdentifier_SdJwtVc),
+		false, nil,
+	))
+	require.Len(t, mock.storedBatches, 1)
+	require.Equal(t, mock.storedBatches[0].Hash, hash)
+}
+
+func TestContentHash_NothingToHash(t *testing.T) {
+	svc := newServiceWithMocks(&mockCredentialStore{}, filesystem.NewFileSystemStorage([32]byte{}, t.TempDir()))
+	_, err := svc.ContentHash(nil)
+	require.Error(t, err)
+}

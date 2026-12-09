@@ -31,6 +31,35 @@ func testSessionHandlerForEudiLogs(t *testing.T) {
 	t.Run("logs written under dutch locale snapshot dutch text", testDutchEudiLogs)
 	t.Run("mdoc issuance creates log", testMdocIssuanceCreatesLog)
 	t.Run("a session that disclosed nothing creates no disclosure log", testNoDisclosureCreatesNoLog)
+	t.Run("openid4vci issuance log is linked to the card", testOpenID4VCIIssuanceLogLinkedToCard)
+}
+
+// A card's activity asks the log by the card's hash: the issuance entry of an
+// OpenID4VCI card names it by the hash it is stored under, as an IRMA
+// issuance does.
+func testOpenID4VCIIssuanceLogLinkedToCard(t *testing.T) {
+	c, sessionHandler := createClientWithoutKeyshareEnrollment(t, nil)
+	defer c.Close()
+
+	issueCredentialViaOpenID4VCI(t, c, 1, sessionHandler, "TestCredentialSdJwt", `{
+		"given_name": "Linked",
+		"family_name": "Card",
+		"email": "linked@example.com"
+	}`)
+
+	creds, _, err := c.GetCredentials()
+	require.NoError(t, err)
+	require.Len(t, creds, 1)
+	card := creds[0]
+	require.NotEmpty(t, card.Hash)
+
+	entries := allLogPages(t, c, clientmodels.LogFilter{CredentialHash: card.Hash})
+	require.Len(t, entries, 1, "the issuance is not in the card's activity")
+	require.Equal(t, clientmodels.LogType_Issuance, entries[0].Type)
+	require.Len(t, entries[0].IssuanceLog.Credentials, 1)
+	logged := entries[0].IssuanceLog.Credentials[0]
+	require.Equal(t, card.Hash, logged.Hash)
+	require.Equal(t, clientmodels.HashConfidence_Exact, logged.HashConfidence)
 }
 
 func testOpenID4VCIPreAuthFlowCreatesIssuanceLog(t *testing.T) {

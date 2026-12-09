@@ -36,6 +36,11 @@ type CredentialFormatStore interface {
 		publicKeyIdentifiers []models.PublicHolderBindingKey,
 	) error
 
+	// ContentHash is the hash Store keeps the batch of parsedCredentials under
+	// (Credential.Hash): its content identity, from the first instance, as all
+	// instances of a batch share it.
+	ContentHash(parsedCredentials []*ParsedCredential) (string, error)
+
 	// List renders every stored credential of this format for the app.
 	List() ([]*clientmodels.Credential, error)
 

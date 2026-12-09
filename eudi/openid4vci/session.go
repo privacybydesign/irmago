@@ -227,7 +227,7 @@ func (s *session) perform() {
 	s.fetchDocumentImages(fetched)
 
 	// Build offered credentials with actual attribute values from the verified SD-JWTs.
-	offeredCredentials := s.buildOfferedCredentials(fetched)
+	offeredCredentials, offeredSources := s.offeredCredentialsWithSources(fetched)
 
 	// Ask user for permission to add the offered credentials to the wallet.
 	permissionChannel := make(chan bool, 1)
@@ -256,6 +256,12 @@ func (s *session) perform() {
 		return
 	}
 
+	// The cards as stored: with the hash they are stored under, so the
+	// issuance log links its entry to them (a card's activity asks the log by
+	// that hash).
+	for i, cred := range offeredCredentials {
+		cred.Hash = offeredSources[i].hash
+	}
 	s.handler.Success("openid4vci session completed", offeredCredentials)
 }
 
@@ -271,6 +277,9 @@ type fetchedCredential struct {
 	// support is the format bundle the credentials were obtained with: its Keys
 	// minted publicKeyIdentifiers and roll them back, its Store persists them.
 	support services.CredentialFormatSupport
+	// hash is what the batch was stored under (Credential.Hash), set by
+	// storeCredentials.
+	hash string
 }
 
 // sdJwtVcsOf extracts the SdJwtVc field from every parsed credential that
@@ -477,6 +486,13 @@ func (s *session) storeCredentials(fetched []*fetchedCredential) error {
 			fc.cleanupKeys()
 			return fmt.Errorf("failed to store credentials for %q: %v", fc.credentialConfigurationId, err)
 		}
+		// Stored: a hash that cannot be computed only leaves the log entry
+		// unlinked to the card.
+		hash, err := fc.support.Store.ContentHash(fc.parsedCredentials)
+		if err != nil {
+			eudi.Logger.Warnf("no content hash for the issuance log of %q: %v", fc.credentialConfigurationId, err)
+		}
+		fc.hash = hash
 	}
 	return nil
 }
@@ -485,7 +501,15 @@ func (s *session) storeCredentials(fetched []*fetchedCredential) error {
 // by combining issuer metadata (display names, claim paths) with actual attribute
 // values from the fetched and verified SD-JWT VCs.
 func (s *session) buildOfferedCredentials(fetched []*fetchedCredential) []*clientmodels.Credential {
+	offered, _ := s.offeredCredentialsWithSources(fetched)
+	return offered
+}
+
+// offeredCredentialsWithSources is buildOfferedCredentials with, for each
+// offered credential, the fetched credential it was built from.
+func (s *session) offeredCredentialsWithSources(fetched []*fetchedCredential) ([]*clientmodels.Credential, []*fetchedCredential) {
 	result := make([]*clientmodels.Credential, 0, len(fetched))
+	sources := make([]*fetchedCredential, 0, len(fetched))
 
 	for _, fc := range fetched {
 		config, ok := s.credentialIssuerMetadata.CredentialConfigurationsSupported[fc.credentialConfigurationId]
@@ -610,8 +634,9 @@ func (s *session) buildOfferedCredentials(fetched []*fetchedCredential) []*clien
 		}
 
 		result = append(result, &cred)
+		sources = append(sources, fc)
 	}
-	return result
+	return result, sources
 }
 
 func (s *session) configureIssuerSettings() error {

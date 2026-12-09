@@ -59,6 +59,18 @@ func NewSdJwtVcdmCredentialService(
 
 var _ CredentialFormatStore = (*sdJwtVcdmCredentialService)(nil)
 
+func (s *sdJwtVcdmCredentialService) ContentHash(parsedCredentials []*ParsedCredential) (string, error) {
+	if len(parsedCredentials) == 0 || parsedCredentials[0].SdJwtVcdm == nil {
+		return "", fmt.Errorf("no SD-JWT-secured VCDM credential to hash")
+	}
+	first := parsedCredentials[0]
+	hash, err := hashForVcdmCredential(first.VerifiableCredentialType, first.IssuerIdentifier, sdjwt.ProcessedPayload(first.SdJwtVcdm.Document))
+	if err != nil {
+		return "", fmt.Errorf("failed to compute credential hash: %w", err)
+	}
+	return hash, nil
+}
+
 func (s *sdJwtVcdmCredentialService) DeleteByHash(hash string) error {
 	return s.store.DeleteBatchByHashAndFormat(hash, models.CredentialFormatSdJwtVcdm)
 }
@@ -230,9 +242,9 @@ func (s *sdJwtVcdmCredentialService) Store(
 
 	// The store replaces a batch with this hash, the same credential issued
 	// before, in the transaction that stores this one.
-	hash, err := hashForVcdmCredential(first.VerifiableCredentialType, first.IssuerIdentifier, sdjwt.ProcessedPayload(first.SdJwtVcdm.Document))
+	hash, err := s.ContentHash(parsedCredentials)
 	if err != nil {
-		return fmt.Errorf("failed to compute credential hash: %w", err)
+		return err
 	}
 
 	// Absent configuration is tolerated: everything read from it below is

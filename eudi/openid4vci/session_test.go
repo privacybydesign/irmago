@@ -1389,3 +1389,39 @@ func Test_openid4vciSession_obtainCredential_refusedCredentialRemovesItsKeys(t *
 	require.Len(t, keys.minted, 1, "a key was minted for the credential request")
 	require.Equal(t, keys.minted, keys.removed)
 }
+
+// hashingFormatStore stores nothing and hashes a batch to its configuration.
+type hashingFormatStore struct {
+	services.CredentialFormatStore
+}
+
+func (hashingFormatStore) Store(
+	[]*services.ParsedCredential, string, metadata.CredentialIssuerMetadata, bool, []models.PublicHolderBindingKey,
+) error {
+	return nil
+}
+
+func (hashingFormatStore) ContentHash(parsed []*services.ParsedCredential) (string, error) {
+	return "hash-of-" + parsed[0].VerifiableCredentialType, nil
+}
+
+// The issuance log names a card by the hash it is stored under, so storing
+// remembers that hash for each fetched batch.
+func Test_openid4vciSession_storeCredentials_remembersTheStoredHash(t *testing.T) {
+	s := &session{credentialIssuerMetadata: &metadata.CredentialIssuerMetadata{}}
+	fetched := []*fetchedCredential{
+		{
+			credentialConfigurationId: "a",
+			parsedCredentials:         []*services.ParsedCredential{{VerifiableCredentialType: "A"}},
+			support:                   services.CredentialFormatSupport{Store: hashingFormatStore{}},
+		},
+		{
+			credentialConfigurationId: "b",
+			parsedCredentials:         []*services.ParsedCredential{{VerifiableCredentialType: "B"}},
+			support:                   services.CredentialFormatSupport{Store: hashingFormatStore{}},
+		},
+	}
+	require.NoError(t, s.storeCredentials(fetched))
+	require.Equal(t, "hash-of-A", fetched[0].hash)
+	require.Equal(t, "hash-of-B", fetched[1].hash)
+}
