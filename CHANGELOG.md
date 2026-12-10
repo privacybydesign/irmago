@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- `yivi openid4vci-issuer`: an OpenID4VCI issuer for mdocs (package `eudi/openid4vci/issuer`), separate from `irma server`, whose IRMA issuing does not change. A requestor such as go-passport-issuer orders a credential with the claim values it checked (`POST /openid4vci/order` with a shared token), and gets an offer back as `openid-credential-offer://` and `av-vci://` links. The wallet redeems the offer with the pre-authorized code grant and gets a batch of mdocs, one per key proof. Only claims listed in the credential configuration can be ordered, and mandatory ones must be present. First use: the EU proof-of-age mdoc (`eu.europa.ec.av.1`). Codes, tokens and nonces are kept in memory, so it runs as one instance. See `eudi/openid4vci/issuer/README.md` for the config.
 ### Security
 - Go is updated to 1.27.5 (`go.mod` and the Docker images), which fixes [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037), [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039), [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049), [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) in `net/http`, `net/http/httputil`, `mime/multipart` and `encoding/json`
 
