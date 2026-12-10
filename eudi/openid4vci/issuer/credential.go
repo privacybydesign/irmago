@@ -44,7 +44,7 @@ func (s *Server) handleCredential(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	keys, nonces, err := verifyProofs(jwtProofs, s.cfg.issuer(), now)
 	if err != nil {
-		eudi.Logger.Infof("openid4vci issuer: rejected key proof: %v", err)
+		eudi.Logger.Infof("openid4vci issuer: rejected key proof: %s", oneLine(err))
 		badRequest(w, "invalid_proof")
 		return
 	}

@@ -1,6 +1,7 @@
 package issuer
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/privacybydesign/irmago/eudi"
 	wallet "github.com/privacybydesign/irmago/eudi/openid4vci"
 	"github.com/stretchr/testify/require"
+	prefixed "github.com/x-cray/logrus-prefixed-formatter"
 )
 
 const ageOrder = `{"credential_configuration_id": "proof_of_age", "claims": {"age_over_18": true, "age_over_21": false}}`
@@ -156,4 +159,22 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 	cfg.DocumentSigner.CertPath = "does-not-exist.pem"
 	_, err = New(cfg, NewMemoryStorage(time.Minute))
 	require.Error(t, err)
+}
+
+// A claim name is the requestor's text; a newline in it must not forge a log line.
+func TestRejectedOrderLogsOneLine(t *testing.T) {
+	var logged bytes.Buffer
+	previous, previousFormatter := eudi.Logger.Out, eudi.Logger.Formatter
+	eudi.Logger.SetOutput(&logged)
+	// The formatter yivi/cli/root.go uses.
+	eudi.Logger.SetFormatter(&prefixed.TextFormatter{FullTimestamp: true})
+	t.Cleanup(func() {
+		eudi.Logger.SetOutput(previous)
+		eudi.Logger.SetFormatter(previousFormatter)
+	})
+
+	body := `{"credential_configuration_id": "proof_of_age", "claims": {"age_over_18": true, "x\nlevel=error msg=forged": true}}`
+	rec := postOrder(t, newTestServer(t, NewMemoryStorage(time.Minute)), "Bearer "+testOrderToken, body)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, 1, strings.Count(logged.String(), "\n"), logged.String())
 }

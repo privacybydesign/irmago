@@ -33,7 +33,7 @@ func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	session, err := s.readOrder(http.MaxBytesReader(w, r.Body, maxOrderBytes))
 	if err != nil {
-		eudi.Logger.Infof("openid4vci issuer: rejected order: %v", err)
+		eudi.Logger.Infof("openid4vci issuer: rejected order: %s", oneLine(err))
 		badRequest(w, "invalid_order")
 		return
 	}
