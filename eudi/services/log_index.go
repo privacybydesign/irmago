@@ -22,7 +22,8 @@ import (
 //   - 2: attribute rows gained their pattern key.
 //   - 3: a requestor without an id is keyed by its name.
 //   - 4: the values' own search text (ValueText).
-const logIndexVersion = 4
+//   - 5: an issuance is keyed by the issuer of its first issued card.
+const logIndexVersion = 5
 
 // logIndexBatch is how many entries the index pass handles per transaction.
 const logIndexBatch = 200
@@ -39,7 +40,7 @@ func indexEntry(e *models.EudiLogEntry) {
 
 	partyKey := ""
 	if e.Type != string(clientmodels.LogType_CredentialRemoval) {
-		partyKey = requestorKey(e)
+		partyKey = partyKeyOf(e)
 	}
 	e.PartyKey = &partyKey
 
@@ -84,6 +85,37 @@ func indexEntry(e *models.EudiLogEntry) {
 	e.ValueText = &valueText
 	version := logIndexVersion
 	e.IndexVersion = &version
+}
+
+// partyKeyOf groups the entries with one party. An issuance belongs to who
+// gave the cards: the issuer of its first issued card, which is who the app
+// names for it (the offer and the activity list), not the requestor that ran
+// the session. Without such an issuer, and for every other entry, the
+// requestor.
+func partyKeyOf(e *models.EudiLogEntry) string {
+	if c := firstIssued(e); c != nil {
+		if c.IssuerId != "" {
+			return c.IssuerId
+		}
+		if name := storedText(c.IssuerName); name != "" {
+			return "name:" + normaliseForSearch(name)
+		}
+	}
+	return requestorKey(e)
+}
+
+// firstIssued is the first issued card of an issuance entry; nil for other
+// entries and for an issuance without one.
+func firstIssued(e *models.EudiLogEntry) *models.EudiLogCredential {
+	if e.Type != string(clientmodels.LogType_Issuance) {
+		return nil
+	}
+	for i := range e.Credentials {
+		if c := &e.Credentials[i]; roleOf(e.Type, c) == clientmodels.LogRole_Issued {
+			return c
+		}
+	}
+	return nil
 }
 
 // requestorKey groups the entries with one party: its id, or for a party

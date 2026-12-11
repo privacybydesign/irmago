@@ -488,3 +488,36 @@ func TestListParties_RequestorWithoutId(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, activity["card"].ShareCount)
 }
+
+// An issuance belongs to who gave the cards (the issuer of its first issued
+// card, as the app names it), not to the requestor that ran the session.
+func TestListParties_IssuanceByCardIssuer(t *testing.T) {
+	svc := newTestLogService(t)
+	session := &clientmodels.TrustedParty{Id: "requestors.server", Name: "issuer.example.com"}
+	require.NoError(t, svc.AddLog(LogWrite{Type: clientmodels.LogType_Issuance, Requestor: session,
+		Credentials: []LogWriteCredential{
+			emailCred("shared", "a@example.com", clientmodels.LogRole_Disclosed),
+			emailCred("card", "a@example.com", clientmodels.LogRole_Issued),
+		}}))
+	// Sharing with the same requestor stays with the requestor.
+	require.NoError(t, svc.AddLog(LogWrite{Type: clientmodels.LogType_Disclosure, Requestor: session,
+		Credentials: []LogWriteCredential{emailCred("card", "a@example.com", clientmodels.LogRole_Disclosed)}}))
+
+	parties, err := svc.ListParties(clientmodels.LogFilter{}, 0)
+	require.NoError(t, err)
+	require.Len(t, parties, 2)
+	byKey := map[string]clientmodels.PartySummary{}
+	for _, p := range parties {
+		byKey[p.Key] = p
+	}
+	issuer := byKey["https://issuer.example.com"]
+	require.Equal(t, "Issuer", issuer.Party.Name)
+	require.Equal(t, 1, issuer.ByType[clientmodels.LogType_Issuance])
+	require.Equal(t, 1, issuer.Count)
+	require.Equal(t, "issuer.example.com", byKey["requestors.server"].Party.Name)
+	require.Equal(t, 1, byKey["requestors.server"].Count)
+
+	found := queryAll(t, svc, clientmodels.LogFilter{PartyKey: issuer.Key}, 10)
+	require.Len(t, found, 1)
+	require.Equal(t, clientmodels.LogType_Issuance, found[0].Type)
+}

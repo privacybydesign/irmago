@@ -228,7 +228,7 @@ func (s *eudiLogService) ListParties(f clientmodels.LogFilter, limit int) ([]cli
 			return nil, err
 		}
 		if newest != nil {
-			p.Party = *s.requestorOf(newest)
+			p.Party = s.partyOf(newest)
 		}
 		result = append(result, *p)
 	}
@@ -365,4 +365,13 @@ func valuesByPath(attrs []clientmodels.Attribute) map[string]string {
 // LogMigrationDone reports whether the one-off log migration name has run.
 func LogMigrationDone(s storage.Storage, name string) (bool, error) {
 	return db.NewEudiLogStore(s.Db()).MigrationDone(name)
+}
+
+// partyOf is the party an entry is grouped under (partyKeyOf): for an
+// issuance the issuer of its first issued card, else the requestor.
+func (s *eudiLogService) partyOf(e *models.EudiLogEntry) clientmodels.TrustedParty {
+	if c := firstIssued(e); c != nil && (c.IssuerId != "" || storedText(c.IssuerName) != "") {
+		return s.modelCredentialsToLogCredentials([]models.EudiLogCredential{*c}, nil)[0].Issuer
+	}
+	return *s.requestorOf(e)
 }

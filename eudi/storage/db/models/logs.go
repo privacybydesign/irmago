@@ -42,7 +42,8 @@ type EudiLogEntry struct {
 	RequestorDetails datatypes.JSON `gorm:"type:json"`
 
 	// PartyKey groups entries by the party on the other side: the requestor
-	// id. Empty for removals.
+	// id, or for an issuance the id of the issuer of its first issued card.
+	// Empty for removals.
 	PartyKey *string `gorm:"index"`
 
 	// SearchText is the normalised text a search matches against: names in
