@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,14 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 	cfg = testServerConfig()
 	cfg.DocumentSigner.CertPath = "does-not-exist.pem"
 	_, err = New(cfg, NewMemoryStorage(time.Minute))
+	require.Error(t, err)
+}
+
+// Otherwise it would start and then fail every issuance.
+func TestNewRefusesADSCertThatExpiresWithinTheValidity(t *testing.T) {
+	cfg := testServerConfig()
+	cfg.DocumentSigner.CertPath = filepath.Join(pkiDir, "ds-short.pem")
+	_, err := New(cfg, NewMemoryStorage(time.Minute))
 	require.Error(t, err)
 }
 

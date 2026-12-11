@@ -97,6 +97,12 @@ func writeTestPKI(dir string) *x509.Certificate {
 	if err != nil {
 		panic(err)
 	}
+	dsTemplate.SerialNumber = big.NewInt(6)
+	dsTemplate.NotAfter = time.Now().AddDate(0, 0, 30)
+	shortDER, err := x509.CreateCertificate(rand.Reader, dsTemplate, iaca, &dsKey.PublicKey, iacaKey)
+	if err != nil {
+		panic(err)
+	}
 	otherIACAKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	iacaTemplate.SerialNumber = big.NewInt(5)
 	otherIACADER, err := x509.CreateCertificate(rand.Reader, iacaTemplate, iacaTemplate, &otherIACAKey.PublicKey, otherIACAKey)
@@ -113,6 +119,7 @@ func writeTestPKI(dir string) *x509.Certificate {
 		"ds.pem":         {Type: "CERTIFICATE", Bytes: dsDER},
 		"ds-noeku.pem":   {Type: "CERTIFICATE", Bytes: noEkuDER},
 		"ds-expired.pem": {Type: "CERTIFICATE", Bytes: expiredDER},
+		"ds-short.pem":   {Type: "CERTIFICATE", Bytes: shortDER},
 		"other-iaca.pem": {Type: "CERTIFICATE", Bytes: otherIACADER},
 		"ds.key":         {Type: "PRIVATE KEY", Bytes: dsKeyDER},
 		"p384.key":       {Type: "PRIVATE KEY", Bytes: p384DER},

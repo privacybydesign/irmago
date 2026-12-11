@@ -97,6 +97,7 @@ func TestValidateRejects(t *testing.T) {
 		"duplicate claim name": func(c *Config) {
 			setClaims(c, metadata.ClaimsPathPointer{avNamespace, "x"}, metadata.ClaimsPathPointer{"other", "x"})
 		},
+		"proof of age without batching": func(c *Config) { c.BatchSize = 1 },
 		"proof of age over 90 days": func(c *Config) {
 			setConfiguration(c, func(cc *CredentialConfiguration) { cc.ValidityDays = 91 })
 		},

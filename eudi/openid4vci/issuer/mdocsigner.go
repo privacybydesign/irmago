@@ -86,12 +86,8 @@ func (s *mdocSigner) sign(docType string, claims map[string]map[string]any, vali
 	if len(claims) == 0 {
 		return nil, errors.New("no claims")
 	}
-	if !now.Before(s.dsNotAfter) {
-		return nil, fmt.Errorf("the document signer certificate expired at %s", s.dsNotAfter)
-	}
-	// A verifier refuses an mdoc once its DS certificate has expired, so it would not last its validity.
-	if validUntil := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, validityDays); validUntil.After(s.dsNotAfter) {
-		return nil, fmt.Errorf("mdocs valid until %s would outlive the document signer certificate (%s); renew it", validUntil.Format(time.DateOnly), s.dsNotAfter.Format(time.DateOnly))
+	if err := s.coversValidity(validityDays, now); err != nil {
+		return nil, err
 	}
 	credentials := make([][]byte, 0, len(deviceKeys))
 	for _, key := range deviceKeys {
@@ -106,6 +102,18 @@ func (s *mdocSigner) sign(docType string, claims map[string]map[string]any, vali
 		credentials = append(credentials, encoded)
 	}
 	return credentials, nil
+}
+
+// coversValidity fails when mdocs signed now would outlive the DS certificate:
+// a verifier refuses an mdoc once that certificate has expired.
+func (s *mdocSigner) coversValidity(validityDays int, now time.Time) error {
+	if !now.Before(s.dsNotAfter) {
+		return fmt.Errorf("the document signer certificate expired at %s", s.dsNotAfter)
+	}
+	if validUntil := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, validityDays); validUntil.After(s.dsNotAfter) {
+		return fmt.Errorf("mdocs valid until %s would outlive the document signer certificate (%s); renew it", validUntil.Format(time.DateOnly), s.dsNotAfter.Format(time.DateOnly))
+	}
+	return nil
 }
 
 func (s *mdocSigner) signOne(docType string, claims map[string]map[string]any, validityDays int, deviceKey *ecdsa.PublicKey, now time.Time) (mdoc.IssuerSigned, error) {

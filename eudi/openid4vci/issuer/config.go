@@ -88,6 +88,10 @@ func (cfg Config) validate() error {
 		if err := cc.validate(); err != nil {
 			return fmt.Errorf("credential configuration %s: %w", id, err)
 		}
+		// AV spec §4.3: an Attestation Provider SHALL support batch issuance.
+		if cc.Metadata.Doctype == avDoctype && cfg.BatchSize < 2 {
+			return fmt.Errorf("credential configuration %s: %s needs batch_size of at least 2", id, avDoctype)
+		}
 	}
 	return nil
 }

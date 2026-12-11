@@ -69,7 +69,8 @@ The document signer key must be P-256 (ES256), and its certificate must have the
 document signer extended key usage (`1.0.18013.5.1.2`).
 
 For `eu.europa.ec.av.1` the issuer holds to the AV spec: it refuses to start when
-`validity_days` is over 90, when `age_over_18` is not a mandatory claim, or when a claim is
-not an `age_over_NN` in namespace `eu.europa.ec.av.1`, and it refuses an order whose values
-are not booleans. For every doctype it refuses to sign mdocs that would outlive the document
-signer certificate: renew that certificate at least `validity_days` before it expires.
+`validity_days` is over 90, when `batch_size` is under 2, when `age_over_18` is not a
+mandatory claim, or when a claim is not an `age_over_NN` in namespace `eu.europa.ec.av.1`,
+and it refuses an order whose values are not booleans. For every doctype it refuses to start,
+and to sign, when mdocs would outlive the document signer certificate: renew that certificate
+at least `validity_days` before it expires.

@@ -52,6 +52,8 @@ func TestCredentialIssuerMetadata(t *testing.T) {
 func TestCredentialIssuerMetadataOmitsBatchOfOne(t *testing.T) {
 	cfg := testServerConfig()
 	cfg.BatchSize = 1
+	// Proof of age needs batching, so another doctype.
+	setConfiguration(&cfg, func(cc *CredentialConfiguration) { cc.Metadata.Doctype = "org.example.membership.1" })
 	s, err := New(cfg, NewMemoryStorage(time.Minute))
 	require.NoError(t, err)
 

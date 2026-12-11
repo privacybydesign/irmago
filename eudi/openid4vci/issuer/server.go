@@ -2,8 +2,10 @@ package issuer
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -30,6 +32,11 @@ func New(cfg Config, store Storage) (*Server, error) {
 	signer, err := newMdocSigner(cfg.DocumentSigner)
 	if err != nil {
 		return nil, err
+	}
+	for id, cc := range cfg.CredentialConfigurations {
+		if err := signer.coversValidity(cc.ValidityDays, time.Now()); err != nil {
+			return nil, fmt.Errorf("credential configuration %s: %w", id, err)
+		}
 	}
 	return &Server{cfg: cfg, store: store, signer: signer}, nil
 }

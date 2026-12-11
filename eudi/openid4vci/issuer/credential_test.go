@@ -215,6 +215,22 @@ func TestCredentialRejectsProofNotSignedByHeaderKey(t *testing.T) {
 	)), "invalid_proof")
 }
 
+// OID4VCI Appendix F.4: the jwk header must not contain a private key.
+func TestCredentialRejectsProofWithPrivateKeyInHeader(t *testing.T) {
+	f := newCredentialFixture(t)
+	key := newWalletKey(t)
+	private, err := jwk.Import[jwk.Key](key)
+	require.NoError(t, err)
+	headers := jws.NewHeaders()
+	require.NoError(t, headers.Set(jws.TypeKey, proofTyp))
+	require.NoError(t, headers.Set(jws.JWKKey, private))
+	payload, err := json.Marshal(map[string]any{"aud": testIssuer, "iat": time.Now().Unix(), "nonce": f.nonce})
+	require.NoError(t, err)
+	signed, err := jws.Sign(payload, jws.WithKey(jwa.ES256(), key, jws.WithProtectedHeaders(headers)))
+	require.NoError(t, err)
+	requireError(t, f.post(t, f.accessToken, credentialRequest(string(signed))), "invalid_proof")
+}
+
 func TestCredentialRejectsDuplicateKeys(t *testing.T) {
 	f := newCredentialFixture(t)
 	key := newWalletKey(t)
