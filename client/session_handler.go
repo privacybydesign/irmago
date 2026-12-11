@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/privacybydesign/irmago/common/clientmodels"
+	"github.com/privacybydesign/irmago/eudi/isomdoc"
 	"github.com/privacybydesign/irmago/eudi/openid4vci"
 	"github.com/privacybydesign/irmago/eudi/openid4vp"
 	"github.com/privacybydesign/irmago/eudi/openid4vp/dcql"
@@ -37,7 +38,8 @@ type session struct {
 	// Held so choicesToAnswer can re-sort the user's selected AttributePaths back into
 	// the order the request asked for (the IRMA proof verifier matches j-th disclosed
 	// against j-th requested by position).
-	irmaDiscloseRequest irma.AttributeConDisCon
+	irmaDiscloseRequest      irma.AttributeConDisCon
+	isomdocPermissionHandler isomdoc.PermissionHandler
 }
 
 func (s *session) dispatchState() {
@@ -740,6 +742,11 @@ func (client *Client) HandleUserInteraction(userInteraction clientmodels.Session
 		} else if session.openid4vciPermissionHandler != nil {
 			// OpenID4VCI flow: no disclosure choices needed
 			session.openid4vciPermissionHandler(payload.Granted)
+		} else if session.isomdocPermissionHandler != nil {
+			// org-iso-mdoc flow: the choices go back unconverted, because the ISO
+			// session maps them to DCQL queries itself — it holds the query ids from
+			// the plan it built and needs them again after the user answers.
+			session.isomdocPermissionHandler(payload.Granted, payload.DisclosureChoices)
 		} else {
 			// IRMA flow
 			choices, err := choicesToAnswer(payload.DisclosureChoices, session.irmaDiscloseRequest)
@@ -799,10 +806,27 @@ func (client *Client) NewSession(id int, sessionrequest string) {
 
 	switch sessionReq.Protocol {
 	case clientmodels.Protocol_OpenID4VP:
-		if sessionReq.DcApi != nil {
-			session.dismisser = client.openid4vpClient.NewDcApiSession(sessionReq.DcApi, &openid4vpSessionAdapter{session: session})
-		} else {
+		switch {
+		case sessionReq.DcApi == nil:
 			session.dismisser = client.openid4vpClient.NewSession(sessionReq.URL, &openid4vpSessionAdapter{session: session})
+
+		// One app-level entry point, two unrelated exchanges. The app reports
+		// whatever protocol identifier the platform handed it and does not have to
+		// know which of them carries OpenID4VP — so the branch is on the DC API's
+		// own protocol member, not on anything the app decided. See
+		// eudi/isomdoc/client.go.
+		case sessionReq.DcApi.Protocol == isomdoc.DcApiProtocolIsoMdoc:
+			state.Protocol = clientmodels.Protocol_ISO18013_5
+			if sessionReq.DcApi.Origin == "" {
+				session.error(fmt.Errorf(
+					"org-iso-mdoc session request is missing the caller origin: the platform must supply the origin it authenticated, and the session transcript binds to it"))
+				return
+			}
+			session.dismisser = client.isomdocClient.NewDcApiSession(
+				sessionReq.DcApi.Data, sessionReq.DcApi.Origin, &isomdocSessionAdapter{session: session})
+
+		default:
+			session.dismisser = client.openid4vpClient.NewDcApiSession(sessionReq.DcApi, &openid4vpSessionAdapter{session: session})
 		}
 	case clientmodels.Protocol_OpenID4VCI:
 		if sessionReq.OpenID4VCIRedirectUri == "" {

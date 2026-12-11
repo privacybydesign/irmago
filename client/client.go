@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -16,10 +17,13 @@ import (
 	"github.com/privacybydesign/irmago/common/clientmodels"
 	"github.com/privacybydesign/irmago/eudi"
 	"github.com/privacybydesign/irmago/eudi/credentials/bitstringstatus"
+	"github.com/privacybydesign/irmago/eudi/credentials/mdoc"
+	"github.com/privacybydesign/irmago/eudi/credentials/mdoc/zk"
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc"
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc/typemetadata"
 	"github.com/privacybydesign/irmago/eudi/credentials/statuslist"
 	"github.com/privacybydesign/irmago/eudi/credentials/vcdmsdjwt"
+	"github.com/privacybydesign/irmago/eudi/isomdoc"
 	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
 	"github.com/privacybydesign/irmago/eudi/openid4vci"
 	"github.com/privacybydesign/irmago/eudi/openid4vp"
@@ -46,7 +50,9 @@ type Client struct {
 	storage           *clientstorage.Storage
 	eudiStorage       storage.Storage
 	irmaSdjwtStorage  irmaclient.SdJwtVcStorage
+	eudiConf          *eudi.Configuration
 	openid4vpClient   *openid4vp.Client
+	isomdocClient     *isomdoc.Client
 	openid4vciClient  *openid4vci.Client
 	irmaClient        *irmaclient.IrmaClient
 	logsStorage       irmaclient.LogsStorage
@@ -56,6 +62,11 @@ type Client struct {
 	sessionManager    sessionManager
 	credentialFormats services.CredentialFormats
 	revocationService *services.RevocationService
+
+	// zkSystems are the zero-knowledge systems this build has, or nil. Nil is the
+	// ordinary state rather than an error, and routes an AV request to the plain
+	// presentation instead of failing it — see registerZkProver.
+	zkSystems *mdoc.ZkSystemRepository
 
 	// handler is how the wallet wakes the app when what it has already rendered
 	// went stale. Required: IrmaClient calls it unguarded too, so a nil one
@@ -83,6 +94,13 @@ func New(
 	signer irmaclient.Signer,
 	aesKey [32]byte,
 	locale string,
+
+	// zkProver is the zero-knowledge proof system this build carries, or nil.
+	// Nil is the ordinary wallet, not a degraded one: AV Annex A §A.8 has a
+	// device without ZK support fall back to the plain ISO mDoc presentation,
+	// so a session with no system registered takes the fallback rather than
+	// failing — see registerZkProver.
+	zkProver zk.System,
 ) (*Client, error) {
 	// Required: the wallet calls it from background jobs and from IrmaClient
 	// without a nil guard, so a nil one would panic on a goroutine no caller
@@ -305,6 +323,7 @@ func New(
 		storage:           s,
 		irmaSdjwtStorage:  irmaSdJwtStorage,
 		eudiStorage:       eudiStorage,
+		eudiConf:          eudiConf,
 		openid4vpClient:   openid4vpClient,
 		openid4vciClient:  openid4vciClient,
 		irmaClient:        irmaClient,
@@ -337,7 +356,47 @@ func New(
 	// locale-aware, or whose issuance-time download failed).
 	client.imageBackfill.Request(currentLocale.Get())
 
+	client.registerZkProver(zkProver)
+
+	// After registerZkProver, which decides whether there are ZK systems at all.
+	client.isomdocClient = isomdoc.NewClient(
+		openid4vpClient.DcqlHandler(),
+		services.NewMdocInstanceSelector(db.NewMdocStore(eudiStorage.Db())),
+		services.NewMdocDeviceKeyBinder(db.NewMdocDeviceKeyStore(eudiStorage.Db())),
+		mdoc.NewVerifierFromTrustSource(&eudiConf.Verifiers),
+		client.zkSystems,
+		schemeReaderAuthorizer{validators: &openid4vp.DefaultQueryValidatorFactory{}},
+		eudiStorage,
+		currentLocale,
+	)
+
 	return client, nil
+}
+
+// registerZkProver registers a zero-knowledge proof system for the wallet to
+// use when a reader asks for one. A nil system registers nothing, which routes
+// an AV request to the plain presentation instead of failing it.
+//
+// This is the seam the native prover arrives through. irmago cannot implement
+// a ZK system itself — the only one in scope is a C++ library, and irmago
+// deliberately does not compile C++ — so the implementation lives in a module
+// of its own and the application passes it to New:
+//
+//	client.New(..., longfellow.OpenDir(circuitDir))
+//
+// The parameter is zk.System, irmago's own stdlib-only interface, never a type
+// from the prover's module: the prover module imports irmago, irmago never
+// imports it. The system is wrapped in mdoc.ProverSystem here rather than by
+// the caller, because that adapter between the byte-oriented boundary and this
+// package's domain types is not something an application should know exists.
+func (client *Client) registerZkProver(system zk.System) {
+	if system == nil {
+		return
+	}
+	if client.zkSystems == nil {
+		client.zkSystems = mdoc.NewZkSystemRepository()
+	}
+	client.zkSystems.Add(mdoc.NewProverSystem(system))
 }
 
 // SetLocale changes the locale used to resolve all app-facing text and logos.
@@ -623,11 +682,42 @@ func (client *Client) RemoveCredentialsByHash(hashByFormat map[clientmodels.Cred
 			if !ok {
 				return fmt.Errorf("error while deleting eudi credential: no storage for format %q", format)
 			}
+			// Already gone is the outcome the caller asked for. An app holding a
+			// stale list -- one it could not redraw, or one read before another
+			// deletion -- would otherwise get an error for a credential that is
+			// absent precisely because removing it worked, and the signal below
+			// is what lets it recover. Skipped rather than returned early for a
+			// second reason: a credential stored in more than one format is one
+			// entry to the user, and aborting on the first missing format would
+			// leave the formats after it behind.
 			if err := support.Store.DeleteByHash(hash); err != nil {
-				return fmt.Errorf("error while deleting eudi credential: %v", err)
+				if !errors.Is(err, db.ErrNotFound) {
+					return fmt.Errorf("error while deleting eudi credential: %v", err)
+				}
+				// Logged, never silent. If this fires for a credential the app is
+				// still showing, the list and storage disagree about the hash and
+				// the card can never be removed -- a zombie that reports success
+				// on every tap. That is worth a line in the log, and is a
+				// different fault from the stale-list case this tolerates.
+				irma.Logger.Warnf(
+					"eudi credential of format %q with hash %s was already gone; treating removal as done",
+					format, hash)
 			}
 		}
 	}
+
+	// Every other mutation of the credential list signals this -- issuance
+	// through UpdateAttributes, revocation through Revoked, the status sweep and
+	// the logo backfill -- and removal is the one that did not, so the app kept
+	// rendering credentials the wallet no longer had. Signalled here rather than
+	// per branch so it covers an IRMA removal, a EUDI removal and a request
+	// naming both.
+	//
+	// Before the log write, not after: the credentials are already gone by this
+	// point, and a failed log entry must not cost the app the redraw. It is also
+	// why this is not deferred -- an early return above means nothing was
+	// deleted, and signalling then would make the app re-read for nothing.
+	client.handler.CredentialsChanged()
 
 	// Create removal log for IRMA credentials.
 	if len(irmaRelevantCreds) > 0 {
