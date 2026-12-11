@@ -259,6 +259,24 @@ services:
   # the veramo issuer which only emits URL-form vcts.
   eudi_pid_issuer_py:
     image: ghcr.io/eu-digital-identity-wallet/eudi-srv-web-issuing-eudiw-py:0.11.0
+    # The PID and mDL configurations require key attestations, which the wallet does not support.
+    command:
+      - sh
+      - -c
+      - |
+        python3 - <<'EOF'
+        import json
+        folder = "/app/app/metadata_config/credentials_supported/"
+        for name in ("pid_jwt_vc.json", "pid_mdoc.json", "mdl_mdoc.json"):
+            with open(folder + name) as f:
+                configurations = json.load(f)
+            for configuration in configurations.values():
+                for proof_type in configuration["proof_types_supported"].values():
+                    proof_type.pop("key_attestations_required", None)
+            with open(folder + name, "w") as f:
+                json.dump(configurations, f)
+        EOF
+        exec flask run --host=0.0.0.0
     depends_on:
       eudi_pid_issuer_py_as:
         condition: service_healthy
@@ -294,10 +312,6 @@ services:
       # Note this affects the local container only: staging serves its own copy,
       # so a staging QR is unchanged by anything here.
       - ./testdata/eudi-pid-issuer-py/metadata/age_verification_mdoc.json:/app/app/metadata_config/credentials_supported/age_verification_mdoc.json:ro
-      # Likewise without key_attestations_required.
-      - ./testdata/eudi-pid-issuer-py/metadata/pid_jwt_vc.json:/app/app/metadata_config/credentials_supported/pid_jwt_vc.json:ro
-      - ./testdata/eudi-pid-issuer-py/metadata/pid_mdoc.json:/app/app/metadata_config/credentials_supported/pid_mdoc.json:ro
-      - ./testdata/eudi-pid-issuer-py/metadata/mdl_mdoc.json:/app/app/metadata_config/credentials_supported/mdl_mdoc.json:ro
       # A patched populate_pdata, so the issuer will mint ANY age_over_NN rather
       # than only the thirteen thresholds it advertises. Upstream walks its own
       # configured claims and copies a value only where the key is in `data`, so
