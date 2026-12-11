@@ -3,9 +3,7 @@ package sessiontest
 import (
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -816,27 +814,11 @@ func redeemMdocOfferViaPythonIssuer(
 ) clientmodels.SessionState {
 	t.Helper()
 
-	status, body := postAvMdocOfferRequest(
-		t,
-		map[string]any{
-			"credentials": []map[string]any{
-				{"credential_configuration_id": credentialConfigId, "data": data},
-			},
+	offerJSON, txCode := orderOfferViaPythonIssuer(t, map[string]any{
+		"credentials": []map[string]any{
+			{"credential_configuration_id": credentialConfigId, "data": data},
 		},
-	)
-	require.Equal(
-		t,
-		http.StatusOK,
-		status,
-		"the issuer should mint an offer for %s: %s",
-		credentialConfigId,
-		body,
-	)
-
-	var offerJSON map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &offerJSON))
-	txCode := extractTxCodeValue(t, offerJSON)
-	require.NotEmpty(t, txCode, "the offer must embed a tx_code")
+	})
 
 	startOpenID4VCISession(t, c, sessionId, offerUriFromJson(t, offerJSON))
 	session := awaitSessionState(t, sessionHandler)
