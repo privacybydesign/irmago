@@ -49,6 +49,7 @@ func TestCheckFindsEachProblem(t *testing.T) {
 		{"typeface list", `font-family="Open Sans" font-size="13"`, `font-family="Open Sans, sans-serif" font-size="13"`, `font-family "Open Sans, sans-serif" is not allowed`},
 		{"no typeface", ` font-family="Open Sans" font-size="13"`, ` font-size="13"`, "a <text> element has no font-family"},
 		{"weight not shipped", `font-weight="700"`, `font-weight="900"`, `font-weight "900" is not allowed`},
+		{"style element", `<defs>`, `<style>text{font-family:Courier}</style><defs>`, "a <style> element is not allowed"},
 		{"font in style", `font-weight="700"`, `style="font-family: Courier"`, "a style attribute sets a font"},
 		{"unknown attribute", `{{email}}`, `{{phone}}`, "placeholder {{phone}}: the credential type has no attribute phone"},
 		{"label of unknown attribute", `{{ label.domain }}`, `{{label.phone}}`, "placeholder {{label.phone}}: the credential type has no attribute phone"},
@@ -78,7 +79,7 @@ func TestCheckOtherRoots(t *testing.T) {
 }
 
 func TestCheckLeavesTheSvgElementsToTheWallet(t *testing.T) {
-	card := change(t, `<defs>`, `<style>rect{opacity:1}</style><defs><filter id="f"><feGaussianBlur stdDeviation="2"/></filter>`)
+	card := change(t, `<defs>`, `<script>1</script><defs><filter id="f"><feGaussianBlur stdDeviation="2"/></filter>`)
 	require.Empty(t, Check(card, emailAttributes))
 }
 

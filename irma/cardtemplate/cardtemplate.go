@@ -10,9 +10,13 @@
 // can change without older software losing its scheme updates.
 //
 // The checks are about the format only: the canvas, the typeface and the
-// placeholders. They do not limit which SVG elements a card template uses.
-// The file reaches a wallet as it is signed, and what a wallet draws of it is
-// up to the wallet.
+// placeholders. A <style> element is refused because it could set a typeface
+// unseen. Apart from that they do not limit which SVG elements a card
+// template uses: the file reaches a wallet as it is signed, and what a wallet
+// draws of it is up to the wallet.
+//
+// These rules are for card templates in a scheme only. They say nothing about
+// the SVG templates an SD-JWT VC issuer publishes in its type metadata.
 package cardtemplate
 
 import (
@@ -153,6 +157,9 @@ func checkDocument(svg []byte) ([]string, error) {
 			}
 			if style, ok := attr(t, "style"); ok && setsFont(style) {
 				add("a style attribute sets a font; use the font-family, font-size and font-weight attributes")
+			}
+			if t.Name.Local == "style" {
+				add("a <style> element is not allowed: it could set a font; use attributes on the elements")
 			}
 			if t.Name.Local == "text" && !inherited {
 				add(`a <text> element has no font-family; it must be "%s"`, FontFamily)
