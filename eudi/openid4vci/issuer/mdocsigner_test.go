@@ -103,6 +103,14 @@ func writeTestPKI(dir string) *x509.Certificate {
 	if err != nil {
 		panic(err)
 	}
+	// Starts after midnight, like a DS certificate made during the day.
+	dsTemplate.SerialNumber = big.NewInt(7)
+	dsTemplate.NotBefore = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	dsTemplate.NotAfter = notBefore.AddDate(20, 0, 0)
+	middayDER, err := x509.CreateCertificate(rand.Reader, dsTemplate, iaca, &dsKey.PublicKey, iacaKey)
+	if err != nil {
+		panic(err)
+	}
 	otherIACAKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	iacaTemplate.SerialNumber = big.NewInt(5)
 	otherIACADER, err := x509.CreateCertificate(rand.Reader, iacaTemplate, iacaTemplate, &otherIACAKey.PublicKey, otherIACAKey)
@@ -120,6 +128,7 @@ func writeTestPKI(dir string) *x509.Certificate {
 		"ds-noeku.pem":   {Type: "CERTIFICATE", Bytes: noEkuDER},
 		"ds-expired.pem": {Type: "CERTIFICATE", Bytes: expiredDER},
 		"ds-short.pem":   {Type: "CERTIFICATE", Bytes: shortDER},
+		"ds-midday.pem":  {Type: "CERTIFICATE", Bytes: middayDER},
 		"other-iaca.pem": {Type: "CERTIFICATE", Bytes: otherIACADER},
 		"ds.key":         {Type: "PRIVATE KEY", Bytes: dsKeyDER},
 		"p384.key":       {Type: "PRIVATE KEY", Bytes: p384DER},
@@ -207,6 +216,34 @@ func TestValidityStartsAtMidnightAndLastsTheValidityDays(t *testing.T) {
 	require.True(t, midnight.Equal(result.ValidityInfo.Signed))
 	require.True(t, midnight.Equal(result.ValidityInfo.ValidFrom))
 	require.True(t, time.Date(2027, 1, 7, 0, 0, 0, 0, time.UTC).Equal(result.ValidityInfo.ValidUntil))
+}
+
+// ISO/IEC 18013-5 9.3.1 has the verifier check that signed lies within the DS certificate's validity.
+func TestValidityDoesNotStartBeforeTheDSCert(t *testing.T) {
+	cfg := testSignerConfig()
+	cfg.CertPath = filepath.Join(pkiDir, "ds-midday.pem")
+	s, err := newMdocSigner(cfg)
+	require.NoError(t, err)
+
+	credentials, err := s.sign(avNamespace, ageClaims, 30, []*ecdsa.PublicKey{newDeviceKey(t)}, testNow)
+	require.NoError(t, err)
+	result := verify(t, decodeMdoc(t, avNamespace, credentials[0]), avNamespace)
+
+	dsStart := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	require.True(t, dsStart.Equal(result.ValidityInfo.Signed), result.ValidityInfo.Signed)
+	require.True(t, dsStart.Equal(result.ValidityInfo.ValidFrom), result.ValidityInfo.ValidFrom)
+	require.True(t, time.Date(2027, 1, 7, 0, 0, 0, 0, time.UTC).Equal(result.ValidityInfo.ValidUntil))
+}
+
+// ISO/IEC 18013-5 Annex B.1: the IACA root certificate is not included in the x5chain.
+func TestX5ChainLeavesOutTheIACARoot(t *testing.T) {
+	doc := signOne(t, ageClaims, 90)
+	var msg cose.UntaggedSign1Message
+	require.NoError(t, msg.UnmarshalCBOR(doc.IssuerSigned.IssuerAuth))
+
+	ds, err := readCert(testSignerConfig().CertPath)
+	require.NoError(t, err)
+	require.Equal(t, ds.Raw, msg.Headers.Unprotected[int64(33)])
 }
 
 func TestSignIssuesOneMdocPerDeviceKeyWithItsOwnSalts(t *testing.T) {

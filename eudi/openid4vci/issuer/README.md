@@ -66,7 +66,9 @@ of 30):
 ```
 
 The document signer key must be P-256 (ES256), and its certificate must have the mdoc
-document signer extended key usage (`1.0.18013.5.1.2`).
+document signer extended key usage (`1.0.18013.5.1.2`). The IACA root in `iaca_chain_paths` is
+only used to check the certificate at startup; the mdocs carry the document signer certificate
+and any intermediate CA, not the root (ISO/IEC 18013-5 Annex B.1).
 
 For `eu.europa.ec.av.1` the issuer holds to the AV spec: it refuses to start when
 `validity_days` is over 90, when `batch_size` is under 2, when `age_over_18` is not a

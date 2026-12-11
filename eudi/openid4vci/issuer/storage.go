@@ -16,17 +16,21 @@ type Storage interface {
 
 var errNotFound = errors.New("not found")
 
+// Anyone can ask for a nonce, so this caps the memory a flood of requests can take.
+const maxStoredEntries = 100_000
+
 // Expired entries are removed at most this often: a sweep scans them all under the lock.
 const sweepInterval = time.Minute
 
 // MemoryStorage keeps codes, tokens and nonces in memory.
 // shortcut: in memory, so one instance only; add Redis before running more than one.
 type MemoryStorage struct {
-	mu        sync.Mutex
-	ttl       time.Duration
-	now       func() time.Time
-	entries   map[string]memoryEntry
-	lastSweep time.Time
+	mu         sync.Mutex
+	ttl        time.Duration
+	maxEntries int
+	now        func() time.Time
+	entries    map[string]memoryEntry
+	lastSweep  time.Time
 }
 
 type memoryEntry struct {
@@ -35,7 +39,7 @@ type memoryEntry struct {
 }
 
 func NewMemoryStorage(ttl time.Duration) *MemoryStorage {
-	return &MemoryStorage{ttl: ttl, now: time.Now, entries: map[string]memoryEntry{}}
+	return &MemoryStorage{ttl: ttl, maxEntries: maxStoredEntries, now: time.Now, entries: map[string]memoryEntry{}}
 }
 
 func (s *MemoryStorage) StoreToken(key, value string) error {
@@ -49,6 +53,9 @@ func (s *MemoryStorage) StoreToken(key, value string) error {
 				delete(s.entries, k)
 			}
 		}
+	}
+	if _, ok := s.entries[key]; !ok && len(s.entries) >= s.maxEntries {
+		return errors.New("storage is full")
 	}
 	s.entries[key] = memoryEntry{value: value, expires: now.Add(s.ttl)}
 	return nil

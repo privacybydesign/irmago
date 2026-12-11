@@ -51,3 +51,15 @@ func TestMemoryStorageExpires(t *testing.T) {
 	require.Error(t, err)
 	require.Error(t, store.RemoveToken("k"))
 }
+
+// Anyone can ask for a nonce, so a flood must not grow the memory without bound.
+func TestMemoryStorageRefusesNewEntriesWhenFull(t *testing.T) {
+	store := NewMemoryStorage(time.Minute)
+	store.maxEntries = 2
+	require.NoError(t, store.StoreToken("a", "v"))
+	require.NoError(t, store.StoreToken("b", "v"))
+	require.Error(t, store.StoreToken("c", "v"))
+
+	require.NoError(t, store.RemoveToken("a"))
+	require.NoError(t, store.StoreToken("c", "v"))
+}

@@ -1,6 +1,7 @@
 package issuer
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
@@ -20,8 +21,9 @@ import (
 var documentSignerEKU = asn1.ObjectIdentifier{1, 0, 18013, 5, 1, 2}
 
 type mdocSigner struct {
-	signer     mdoc.IssuerSigner
-	dsNotAfter time.Time
+	signer      mdoc.IssuerSigner
+	dsNotBefore time.Time
+	dsNotAfter  time.Time
 }
 
 func newMdocSigner(cfg DocumentSignerConfig) (*mdocSigner, error) {
@@ -49,14 +51,17 @@ func newMdocSigner(cfg DocumentSignerConfig) (*mdocSigner, error) {
 		if err != nil {
 			return nil, err
 		}
-		x5chain = append(x5chain, cert.Raw)
+		// ISO/IEC 18013-5 Annex B.1: the IACA root is not in the x5chain; verifiers already have it.
+		if !bytes.Equal(cert.RawSubject, cert.RawIssuer) {
+			x5chain = append(x5chain, cert.Raw)
+		}
 		iacas.AddCert(cert)
 	}
 	// Otherwise every mdoc would be signed fine and then refused by every verifier.
 	if _, err := dsCert.Verify(x509.VerifyOptions{Roots: iacas, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
 		return nil, fmt.Errorf("%s is not a valid certificate under iaca_chain_paths: %w", cfg.CertPath, err)
 	}
-	return &mdocSigner{signer: mdoc.IssuerSigner{Key: dsKey, X5Chain: x5chain}, dsNotAfter: dsCert.NotAfter}, nil
+	return &mdocSigner{signer: mdoc.IssuerSigner{Key: dsKey, X5Chain: x5chain}, dsNotBefore: dsCert.NotBefore, dsNotAfter: dsCert.NotAfter}, nil
 }
 
 // sign returns one CBOR-encoded IssuerSigned per device key (OpenID4VCI Appendix A.2.4).
@@ -68,6 +73,10 @@ func (s *mdocSigner) sign(docType string, claims map[string]map[string]any, vali
 		return nil, err
 	}
 	validity := mdoc.IssuedValidityInfo(now, validityDays)
+	// ISO/IEC 18013-5 9.3.1 has verifiers check that signed lies within the DS certificate's validity.
+	if validity.Signed.Before(s.dsNotBefore) {
+		validity.Signed, validity.ValidFrom = s.dsNotBefore, s.dsNotBefore
+	}
 	credentials := make([][]byte, 0, len(deviceKeys))
 	for _, key := range deviceKeys {
 		// The key proofs are ES256, so the device keys are P-256.
