@@ -196,7 +196,7 @@ func allowedWeight(v string) bool {
 // setsFont reports whether an inline style has a font property, which would
 // get around the checks on the font attributes.
 func setsFont(style string) bool {
-	for _, declaration := range strings.Split(style, ";") {
+	for declaration := range strings.SplitSeq(style, ";") {
 		property, _, _ := strings.Cut(declaration, ":")
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(property)), "font") {
 			return true
@@ -308,7 +308,7 @@ func signedFiles(schemePath string) (map[string]struct{}, error) {
 		return nil, err
 	}
 	files := map[string]struct{}{}
-	for _, line := range strings.Split(string(bts), "\n") {
+	for line := range strings.SplitSeq(string(bts), "\n") {
 		_, path, ok := strings.Cut(strings.TrimSpace(line), " ")
 		if !ok {
 			continue
