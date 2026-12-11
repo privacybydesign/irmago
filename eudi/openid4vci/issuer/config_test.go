@@ -10,8 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const avNamespace = "eu.europa.ec.av.1"
-
 const testOrderToken = "order-secret-0123456789abcdefghij"
 
 // The proof-of-age configuration as it would be in config.json.
@@ -99,6 +97,16 @@ func TestValidateRejects(t *testing.T) {
 		"duplicate claim name": func(c *Config) {
 			setClaims(c, metadata.ClaimsPathPointer{avNamespace, "x"}, metadata.ClaimsPathPointer{"other", "x"})
 		},
+		"proof of age over 90 days": func(c *Config) {
+			setConfiguration(c, func(cc *CredentialConfiguration) { cc.ValidityDays = 91 })
+		},
+		"proof of age with age_over_18 optional": func(c *Config) {
+			setConfiguration(c, func(cc *CredentialConfiguration) { cc.Metadata.CredentialMetadata.Claims[0].Mandatory = nil })
+		},
+		"proof of age with another claim": func(c *Config) { addClaim(c, metadata.ClaimsPathPointer{avNamespace, "family_name"}) },
+		"proof of age claim in another namespace": func(c *Config) {
+			addClaim(c, metadata.ClaimsPathPointer{"org.iso.18013.5.1", "age_over_65"})
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -128,5 +136,11 @@ func setClaims(c *Config, paths ...metadata.ClaimsPathPointer) {
 		for _, p := range paths {
 			cc.Metadata.CredentialMetadata.Claims = append(cc.Metadata.CredentialMetadata.Claims, metadata.ClaimsDescription{Path: p})
 		}
+	})
+}
+
+func addClaim(c *Config, path metadata.ClaimsPathPointer) {
+	setConfiguration(c, func(cc *CredentialConfiguration) {
+		cc.Metadata.CredentialMetadata.Claims = append(cc.Metadata.CredentialMetadata.Claims, metadata.ClaimsDescription{Path: path})
 	})
 }

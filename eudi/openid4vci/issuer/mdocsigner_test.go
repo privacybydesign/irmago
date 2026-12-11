@@ -280,6 +280,13 @@ func TestSignRefusesAfterTheDSCertExpires(t *testing.T) {
 	require.Error(t, err)
 }
 
+// The mdocs would outlive the DS certificate, and a verifier refuses them from then on.
+func TestSignRefusesMdocsThatOutliveTheDSCert(t *testing.T) {
+	monthBeforeExpiry := time.Date(2045, 12, 1, 0, 0, 0, 0, time.UTC)
+	_, err := newTestSigner(t).sign(avNamespace, ageClaims, 90, []*ecdsa.PublicKey{newDeviceKey(t)}, monthBeforeExpiry)
+	require.Error(t, err)
+}
+
 // Pins the wire format: the issuer-signed items and the signed MSO, with salts,
 // digest order and device key made deterministic. The ECDSA signature stays out:
 // Go randomizes it whatever reader it is given. The golden file is the one PR 210

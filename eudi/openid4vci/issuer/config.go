@@ -9,12 +9,23 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/privacybydesign/irmago/eudi/metadata"
 )
 
 const minOrderTokenLength = 32
+
+// The EU proof-of-age mdoc, AV spec 1.1.0 Annex A.4 and §3.4.3.
+const (
+	avDoctype         = "eu.europa.ec.av.1"
+	avNamespace       = avDoctype
+	avMaxValidityDays = 90
+)
+
+var avClaimName = regexp.MustCompile(`^age_over_[0-9]{2}$`)
 
 type Config struct {
 	IssuerUrl  string `json:"issuer_url"`
@@ -91,8 +102,29 @@ func (cc CredentialConfiguration) validate() error {
 	if cc.ValidityDays <= 0 {
 		return errors.New("validity_days must be positive")
 	}
-	_, _, err := cc.claimNamespaces()
-	return err
+	namespaces, mandatory, err := cc.claimNamespaces()
+	if err != nil {
+		return err
+	}
+	if cc.Metadata.Doctype == avDoctype {
+		return validateProofOfAge(cc.ValidityDays, namespaces, mandatory)
+	}
+	return nil
+}
+
+func validateProofOfAge(validityDays int, namespaces map[string]string, mandatory []string) error {
+	if validityDays > avMaxValidityDays {
+		return fmt.Errorf("validity_days of %s is at most %d, got %d", avDoctype, avMaxValidityDays, validityDays)
+	}
+	if !slices.Contains(mandatory, "age_over_18") {
+		return fmt.Errorf("%s needs age_over_18 as a mandatory claim", avDoctype)
+	}
+	for name, namespace := range namespaces {
+		if namespace != avNamespace || !avClaimName.MatchString(name) {
+			return fmt.Errorf("%s allows only age_over_NN claims in namespace %s, got %s in %s", avDoctype, avNamespace, name, namespace)
+		}
+	}
+	return nil
 }
 
 // claimNamespaces maps each claim name to its namespace, from the metadata's

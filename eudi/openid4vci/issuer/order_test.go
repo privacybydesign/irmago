@@ -124,6 +124,7 @@ func TestOrderRejected(t *testing.T) {
 		"unknown configuration": `{"credential_configuration_id": "pid", "claims": {"age_over_18": true}}`,
 		"unknown claim":         `{"credential_configuration_id": "proof_of_age", "claims": {"age_over_18": true, "family_name": "Doe"}}`,
 		"missing mandatory":     `{"credential_configuration_id": "proof_of_age", "claims": {"age_over_21": true}}`,
+		"string value":          `{"credential_configuration_id": "proof_of_age", "claims": {"age_over_18": "true"}}`,
 		"number value":          `{"credential_configuration_id": "proof_of_age", "claims": {"age_over_18": 18}}`,
 		"null value":            `{"credential_configuration_id": "proof_of_age", "claims": {"age_over_18": null}}`,
 		"object value":          `{"credential_configuration_id": "proof_of_age", "claims": {"age_over_18": {"v": true}}}`,

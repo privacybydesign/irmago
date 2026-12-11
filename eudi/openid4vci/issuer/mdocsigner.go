@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
-	"github.com/privacybydesign/irmago/eudi"
 	"github.com/privacybydesign/irmago/eudi/credentials/mdoc"
 	cose "github.com/veraison/go-cose"
 )
@@ -90,8 +89,9 @@ func (s *mdocSigner) sign(docType string, claims map[string]map[string]any, vali
 	if !now.Before(s.dsNotAfter) {
 		return nil, fmt.Errorf("the document signer certificate expired at %s", s.dsNotAfter)
 	}
-	if validUntil := now.AddDate(0, 0, validityDays); validUntil.After(s.dsNotAfter) {
-		eudi.Logger.Warnf("openid4vci issuer: mdocs valid until %s outlive the document signer certificate (%s); renew it", validUntil.Format(time.DateOnly), s.dsNotAfter.Format(time.DateOnly))
+	// A verifier refuses an mdoc once its DS certificate has expired, so it would not last its validity.
+	if validUntil := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, validityDays); validUntil.After(s.dsNotAfter) {
+		return nil, fmt.Errorf("mdocs valid until %s would outlive the document signer certificate (%s); renew it", validUntil.Format(time.DateOnly), s.dsNotAfter.Format(time.DateOnly))
 	}
 	credentials := make([][]byte, 0, len(deviceKeys))
 	for _, key := range deviceKeys {

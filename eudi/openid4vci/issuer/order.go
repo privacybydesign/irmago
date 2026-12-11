@@ -80,7 +80,11 @@ func (s *Server) readOrder(body io.Reader) (Session, error) {
 			return Session{}, fmt.Errorf("claim %s is not in credential configuration %s", name, order.CredentialConfigurationId)
 		}
 		switch value.(type) {
-		case bool, string:
+		case bool:
+		case string:
+			if cc.Metadata.Doctype == avDoctype {
+				return Session{}, fmt.Errorf("claim %s is not a boolean", name)
+			}
 		default:
 			return Session{}, fmt.Errorf("claim %s is not a boolean or a string", name)
 		}
