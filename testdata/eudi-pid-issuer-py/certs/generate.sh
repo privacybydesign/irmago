@@ -84,5 +84,8 @@ rm -f metadata_signing.csr ca.srl
 # Combined chain file the irmago test harness expects as `issuerChain`
 cat issuer.pem ca.pem > issuer-chain.pem
 
+# The issuer's trusted_CAs_path, which anchors the orders the tests sign with ca.key
+cp ca.pem ../trusted-cas/ca.pem
+
 echo "Generated:"
 ls -1 *.pem *.der *.key

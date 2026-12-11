@@ -11,9 +11,9 @@ Editing a file here needs the container recreated before it takes effect:
 docker compose up -d --force-recreate eudi_pid_issuer_py
 ```
 
-## `dynamic_func.py`
+## `dynamic_formatter.py`
 
-Replaces `app/dynamic_func.py`, to lift one restriction on which age thresholds
+Replaces `app/services/dynamic_formatter.py`, to lift one restriction on which age thresholds
 can be minted.
 
 Upstream, `populate_pdata` builds the credential from the claims declared in the

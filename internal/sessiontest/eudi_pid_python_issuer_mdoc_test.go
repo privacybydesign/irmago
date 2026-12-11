@@ -94,6 +94,7 @@ func testSessionHandlerForEudiPidPythonIssuerMdoc(t *testing.T) {
 	t.Run("issuance/a pre-authorized code cannot be redeemed twice", testEudiPidPythonIssuerPreAuthCodeReplay)
 	t.Run("issuance/an offer whose grant omits the pre-authorized code is refused", testEudiPidPythonIssuerOfferWithoutPreAuthCode)
 	t.Run("issuance/the issuer refuses an offer naming no credential configurations", testEudiPidPythonIssuerEmptyConfigurationIds)
+	t.Run("issuance/the issuer refuses an order not signed by a trusted requester", testEudiPidPythonIssuerUntrustedOrder)
 
 	t.Run("disclosure/discloses issued mdoc to EUDI Kotlin verifier", testEudiPidPythonIssuerDisclosesAvMdoc)
 	t.Run("disclosure/batch instances are spent one per presentation", testEudiPidPythonIssuerBatchIsSingleUse)
@@ -317,6 +318,29 @@ func testEudiPidPythonIssuerEmptyConfigurationIds(t *testing.T) {
 
 	require.NotEqual(t, http.StatusOK, status,
 		"the issuer minted an offer naming no credential configurations: %s", body)
+}
+
+// testEudiPidPythonIssuerUntrustedOrder checks that an order signed outside the
+// trusted CAs, or not signed at all (accepted up to v0.9.4), gets no offer.
+func testEudiPidPythonIssuerUntrustedOrder(t *testing.T) {
+	order := map[string]any{
+		"credentials": []map[string]any{
+			{
+				"credential_configuration_id": eudiPidIssuerPyAvCredentialConfigID,
+				"data":                        map[string]any{avMandatoryElement: true},
+			},
+		},
+	}
+
+	key, certDER := selfSignedLocalhostCert(t)
+	status, body := postOfferRequestJwt(t, signOfferRequest(t, key, certDER, order))
+	require.Equal(t, http.StatusUnauthorized, status, "an order signed outside the trusted CAs must be refused: %s", body)
+
+	payload, err := json.Marshal(order)
+	require.NoError(t, err)
+	unsigned := base64.RawURLEncoding.EncodeToString([]byte("{}")) + "." + base64.RawURLEncoding.EncodeToString(payload) + "."
+	status, body = postOfferRequestJwt(t, unsigned)
+	require.NotEqual(t, http.StatusOK, status, "an unsigned order must be refused: %s", body)
 }
 
 // requireNoAvMdocStored asserts the wallet holds no age-verification credential.
@@ -577,8 +601,8 @@ func issueAvMdocViaPythonIssuer(
 	requireSessionState(t, session, sessionId, clientmodels.Type_Issuance, clientmodels.Status_Success)
 }
 
-// createAvMdocOfferViaPythonIssuer posts the same unsigned-JWT-shaped request
-// createPidOfferViaPythonIssuer uses, naming the mdoc configuration instead.
+// createAvMdocOfferViaPythonIssuer orders the same way createPidOfferViaPythonIssuer
+// does, naming the mdoc configuration instead.
 func createAvMdocOfferViaPythonIssuer(t *testing.T) pidOfferResponse {
 	t.Helper()
 	return createAvMdocOfferWithElementsViaPythonIssuer(t, map[string]bool{avMandatoryElement: true})
@@ -595,16 +619,11 @@ func createAvMdocOfferViaPythonIssuer(t *testing.T) pidOfferResponse {
 func createAvMdocOfferWithElementsViaPythonIssuer(t *testing.T, elements map[string]bool) pidOfferResponse {
 	t.Helper()
 
-	offerJSON := createAvMdocOfferJsonWithElementsViaPythonIssuer(
+	offerJSON, txCode := createAvMdocOfferJsonWithElementsViaPythonIssuer(
 		t,
 		eudiPidIssuerPyAvCredentialConfigID,
 		elements,
 	)
-
-	txCode := extractTxCodeValue(t, offerJSON)
-	require.NotEmpty(t, txCode,
-		"Python issuer offer must embed grants.<pre-authorized_code>.tx_code.value")
-
 	return pidOfferResponse{URI: offerUriFromJson(t, offerJSON), TxCode: txCode}
 }
 
@@ -637,20 +656,21 @@ func issueAvMdocWithElementsViaPythonIssuer(
 // the other has to edit the JSON.
 func createAvMdocOfferJsonViaPythonIssuer(t *testing.T, credentialConfigID string) map[string]any {
 	t.Helper()
-	return createAvMdocOfferJsonWithElementsViaPythonIssuer(
+	offerJSON, _ := createAvMdocOfferJsonWithElementsViaPythonIssuer(
 		t,
 		credentialConfigID,
 		map[string]bool{avMandatoryElement: true},
 	)
+	return offerJSON
 }
 
 // createAvMdocOfferJsonWithElementsViaPythonIssuer is the same for a chosen set
-// of age_over_NN elements.
+// of age_over_NN elements, and also returns the offer's transaction code.
 func createAvMdocOfferJsonWithElementsViaPythonIssuer(
 	t *testing.T,
 	credentialConfigID string,
 	elements map[string]bool,
-) map[string]any {
+) (map[string]any, string) {
 	t.Helper()
 
 	data := make(map[string]any, len(elements))
@@ -658,7 +678,7 @@ func createAvMdocOfferJsonWithElementsViaPythonIssuer(
 		data[element] = value
 	}
 
-	status, body := postAvMdocOfferRequest(t, map[string]any{
+	return orderOfferViaPythonIssuer(t, map[string]any{
 		"credentials": []map[string]any{
 			{
 				"credential_configuration_id": credentialConfigID,
@@ -666,33 +686,22 @@ func createAvMdocOfferJsonWithElementsViaPythonIssuer(
 			},
 		},
 	})
-	require.Equal(t, http.StatusOK, status,
-		"Python issuer /credentialOfferReq2 should accept the mdoc request: %s", body)
-
-	var offerJSON map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &offerJSON))
-	return offerJSON
 }
 
-// postAvMdocOfferRequest posts an offer request and returns what the issuer
-// answered, without requiring success.
-//
-// The endpoint decodes the payload without verifying the signature (see
-// app/preauthorization.py upstream), so the header and signature segments can be
-// empty. Returning the status rather than asserting it is what lets a subtest ask
-// what the issuer does with a request it should refuse.
+// postAvMdocOfferRequest posts a signed order and returns what the issuer answered,
+// without requiring success.
 func postAvMdocOfferRequest(t *testing.T, requestPayload map[string]any) (int, string) {
 	t.Helper()
+	key, certDER := offerRequesterIdentity(t)
+	return postOfferRequestJwt(t, signOfferRequest(t, key, certDER, requestPayload))
+}
 
-	payloadJSON, err := json.Marshal(requestPayload)
-	require.NoError(t, err)
-
-	emptyHeader := base64.RawURLEncoding.EncodeToString([]byte("{}"))
-	payloadSeg := base64.RawURLEncoding.EncodeToString(payloadJSON)
-	jwtShape := emptyHeader + "." + payloadSeg + "."
+// postOfferRequestJwt posts an order JWT as it is.
+func postOfferRequestJwt(t *testing.T, requestJwt string) (int, string) {
+	t.Helper()
 
 	form := url.Values{}
-	form.Set("request", jwtShape)
+	form.Set("request", requestJwt)
 
 	req, err := http.NewRequest(http.MethodPost,
 		eudiPidIssuerPyURL+"/credentialOfferReq2",
