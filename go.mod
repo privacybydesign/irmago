@@ -1,6 +1,6 @@
 module github.com/privacybydesign/irmago
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/alexandrevicenzi/go-sse v1.6.0
