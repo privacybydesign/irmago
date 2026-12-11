@@ -1,0 +1,615 @@
+{
+    "eu.europa.ec.eudi.mdl_mdoc": {
+        "format": "mso_mdoc",
+        "doctype": "org.iso.18013.5.1.mDL",
+        "scope": "eu.europa.ec.eudi.mdl_mdoc",
+        "cryptographic_binding_methods_supported": [
+            "jwk",
+            "cose_key"
+        ],
+        "credential_signing_alg_values_supported": [
+            -7
+        ],
+        "proof_types_supported": {
+            "jwt": {
+                "proof_signing_alg_values_supported": [
+                    "ES256",
+                    "ES384",
+                    "ES512"
+                ]
+            },
+            "attestation": {
+                "proof_signing_alg_values_supported": [
+                    "ES256",
+                    "ES384",
+                    "ES512"
+                ]
+            }
+        },
+        "credential_metadata": {
+            "display": [
+                {
+                    "name": "mDL (MSO Mdoc)",
+                    "locale": "en",
+                    "logo": {
+                        "uri": "https://examplestate.com/public/mdl.png",
+                        "alt_text": "A square figure of a mDL"
+                    }
+                }
+            ],
+            "credential_reuse_policy": {
+                "id": "arf_annex_ii",
+                "options": [
+                    {
+                        "details": [
+                            "once_only"
+                        ],
+                        "batch_size": 30,
+                        "reissue_trigger_unused": 3
+                    }
+                ]
+            },
+            "claims": [
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "family_name"
+                    ],
+                    "mandatory": true,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Family name",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "given_name"
+                    ],
+                    "mandatory": true,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Given name",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "birth_date"
+                    ],
+                    "mandatory": true,
+                    "value_type": "full-date",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Date of birth",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "issue_date"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Date of issue",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "expiry_date"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Expiry Date",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "issuing_country"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Issuing country",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "issuing_authority"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Issuing authority",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "document_number"
+                    ],
+                    "mandatory": true,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Licence number",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "portrait"
+                    ],
+                    "mandatory": true,
+                    "value_type": "jpeg",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Portrait",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "driving_privileges"
+                    ],
+                    "mandatory": true,
+                    "value_type": "driving_privileges",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Driving Privileges",
+                            "locale": "en"
+                        }
+                    ],
+                    "issuer_conditions": {
+                        "cardinality": {
+                            "min": 1,
+                            "max": "n"
+                        },
+                        "driving_privileges": {
+                            "vehicle_category_code": {
+                                "mandatory": true,
+                                "value_type": "string",
+                                "source": "user",
+                                "options": [
+                                    "AM",
+                                    "A1",
+                                    "A2",
+                                    "A",
+                                    "B1",
+                                    "B",
+                                    "C1",
+                                    "C",
+                                    "D1",
+                                    "D",
+                                    "BE",
+                                    "C1E",
+                                    "CE",
+                                    "D1E",
+                                    "DE"
+                                ]
+                            },
+                            "issue_date": {
+                                "mandatory": false,
+                                "value_type": "full-date",
+                                "source": "user",
+                                "display": [
+                                    {
+                                        "name": "Date of issue",
+                                        "locale": "en"
+                                    }
+                                ]
+                            },
+                            "expiry_date": {
+                                "mandatory": false,
+                                "value_type": "full-date",
+                                "source": "user",
+                                "display": [
+                                    {
+                                        "name": "Date of issue",
+                                        "locale": "en"
+                                    }
+                                ]
+                            },
+                            "codes": {
+                                "mandatory": true,
+                                "value_type": "codes_attributes",
+                                "source": "user",
+                                "issuer_conditions": {
+                                    "cardinality": {
+                                        "min": 1,
+                                        "max": "n"
+                                    },
+                                    "codes_attributes": {
+                                        "code": {
+                                            "mandatory": true,
+                                            "value_type": "string",
+                                            "source": "user"
+                                        },
+                                        "sign": {
+                                            "mandatory": false,
+                                            "value_type": "string",
+                                            "source": "user"
+                                        },
+                                        "value": {
+                                            "mandatory": false,
+                                            "value_type": "string",
+                                            "source": "user"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "un_distinguishing_sign"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "UN distinguishing sign",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "administrative_number"
+                    ],
+                    "mandatory": false,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Administrative number",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "sex"
+                    ],
+                    "mandatory": false,
+                    "source": "user",
+                    "value_type": "uint",
+                    "display": [
+                        {
+                            "name": "Sex",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "height"
+                    ],
+                    "mandatory": false,
+                    "source": "user",
+                    "value_type": "uint",
+                    "display": [
+                        {
+                            "name": "Height (cm)",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "weight"
+                    ],
+                    "mandatory": false,
+                    "source": "user",
+                    "value_type": "uint",
+                    "display": [
+                        {
+                            "name": "Weight (kg)",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "eye_colour"
+                    ],
+                    "mandatory": false,
+                    "source": "user",
+                    "value_type": "string",
+                    "display": [
+                        {
+                            "name": "Eye colour",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "hair_colour"
+                    ],
+                    "mandatory": false,
+                    "source": "user",
+                    "value_type": "string",
+                    "display": [
+                        {
+                            "name": "Hair colour",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "birth_place"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Place of birth",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "resident_address"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Permanent place of residence",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "portrait_capture_date"
+                    ],
+                    "mandatory": false,
+                    "value_type": "full-date",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Portrait image timestamp",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "age_in_years"
+                    ],
+                    "mandatory": false,
+                    "value_type": "uint",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Age in Years",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "age_birth_year"
+                    ],
+                    "mandatory": false,
+                    "value_type": "uint",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Birth Year",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "age_over_18"
+                    ],
+                    "mandatory": false,
+                    "source": "user",
+                    "value_type": "bool",
+                    "display": [
+                        {
+                            "name": "Age Over 18",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "issuing_jurisdiction"
+                    ],
+                    "mandatory": false,
+                    "display": [
+                        {
+                            "name": "Issuing jurisdiction",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "nationality"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Nationality",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "resident_city"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident city",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "resident_state"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident State",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "resident_postal_code"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident Postal Code",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "resident_country"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident Country",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "family_name_national_character"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Family name in national characters",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "given_name_national_character"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Given name in national characters",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "org.iso.18013.5.1",
+                        "signature_usual_mark"
+                    ],
+                    "value_type": "jpeg",
+                    "source": "user",
+                    "mandatory": false,
+                    "display": [
+                        {
+                            "name": "Signature / usual mark",
+                            "locale": "en"
+                        }
+                    ]
+                }
+            ]
+        },
+        "issuer_config": {
+            "issuing_authority": "Test mDL Issuer",
+            "organization_id": "EUDI Wallet Reference Implementation",
+            "validity": 90,
+            "organization_name": "Test mDL Issuer",
+            "namespace": "org.iso.18013.5.1"
+        }
+    }
+}

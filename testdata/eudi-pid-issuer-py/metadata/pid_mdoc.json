@@ -1,0 +1,492 @@
+{
+    "eu.europa.ec.eudi.pid_mdoc": {
+        "format": "mso_mdoc",
+        "doctype": "eu.europa.ec.eudi.pid.1",
+        "scope": "eu.europa.ec.eudi.pid_mdoc",
+        "policy": {
+            "batch_size": 15,
+            "one_time_use": true
+        },
+        "cryptographic_binding_methods_supported": [
+            "jwk",
+            "cose_key"
+        ],
+        "credential_signing_alg_values_supported": [
+            -7
+        ],
+        "proof_types_supported": {
+            "jwt": {
+                "proof_signing_alg_values_supported": [
+                    "ES256",
+                    "ES384",
+                    "ES512"
+                ]
+            },
+            "attestation": {
+                "proof_signing_alg_values_supported": [
+                    "ES256",
+                    "ES384",
+                    "ES512"
+                ]
+            }
+        },
+        "credential_metadata": {
+            "display": [
+                {
+                    "name": "PID (MSO Mdoc)",
+                    "locale": "en",
+                    "logo": {
+                        "uri": "https://examplestate.com/public/pid.png",
+                        "alt_text": "A square figure of a PID"
+                    }
+                }
+            ],
+            "credential_reuse_policy": {
+                "id": "arf_annex_ii",
+                "options": [
+                    {
+                        "details": [
+                            "once_only"
+                        ],
+                        "batch_size": 30,
+                        "reissue_trigger_unused": 3
+                    }
+                ]
+            },
+            "claims": [
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "family_name"
+                    ],
+                    "mandatory": true,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Family Name(s)",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "given_name"
+                    ],
+                    "mandatory": true,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Given Name(s)",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "birth_date"
+                    ],
+                    "mandatory": true,
+                    "value_type": "full-date",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Birth Date",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "family_name_birth"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Birth Family Name(s)",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "given_name_birth"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Birth Given Name(s)",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "place_of_birth"
+                    ],
+                    "mandatory": true,
+                    "value_type": "places",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Birth Place",
+                            "locale": "en"
+                        }
+                    ],
+                    "issuer_conditions": {
+                        "cardinality": {
+                            "min": 0,
+                            "max": 1
+                        },
+                        "places": {
+                            "country": {
+                                "mandatory": false,
+                                "value_type": "string",
+                                "source": "user"
+                            },
+                            "region": {
+                                "mandatory": false,
+                                "value_type": "string",
+                                "source": "user"
+                            },
+                            "locality": {
+                                "mandatory": false,
+                                "value_type": "string",
+                                "source": "user"
+                            }
+                        },
+                        "at_least_one_of": [
+                            "country",
+                            "region",
+                            "locality"
+                        ]
+                    }
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "resident_address"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident Address",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "resident_country"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident Country",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "resident_state"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident State",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "resident_city"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident City",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "resident_postal_code"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident Postal Code",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "resident_street"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident Street",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "resident_house_number"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Resident House Number",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "personal_administrative_number"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Personal Administrative Number",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "sex"
+                    ],
+                    "mandatory": false,
+                    "source": "user",
+                    "value_type": "uint",
+                    "display": [
+                        {
+                            "name": "Sex",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "email_address"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Email Address",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "mobile_phone_number"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Mobile Phone Number",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "nationality"
+                    ],
+                    "mandatory": true,
+                    "source": "user",
+                    "value_type": "nationalities",
+                    "display": [
+                        {
+                            "name": "Nationality",
+                            "locale": "en"
+                        }
+                    ],
+                    "issuer_conditions": {
+                        "cardinality": {
+                            "min": 0,
+                            "max": "n"
+                        },
+                        "nationalities": {
+                            "country_code": {
+                                "mandatory": true,
+                                "value_type": "string",
+                                "source": "user"
+                            }
+                        }
+                    }
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "issuance_date"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Issuance Date",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "expiry_date"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Expiry Date",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "issuing_authority"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Issuance Authority",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "document_number"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Document Number",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "trust_anchor"
+                    ],
+                    "mandatory": false,
+                    "value_type": "string",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Trust Anchor",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "issuing_country"
+                    ],
+                    "mandatory": true,
+                    "source": "issuer",
+                    "display": [
+                        {
+                            "name": "Issuing Country",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "portrait"
+                    ],
+                    "mandatory": false,
+                    "value_type": "jpeg",
+                    "source": "user",
+                    "display": [
+                        {
+                            "name": "Portrait Image",
+                            "locale": "en"
+                        }
+                    ]
+                },
+                {
+                    "path": [
+                        "eu.europa.ec.eudi.pid.1",
+                        "issuing_jurisdiction"
+                    ],
+                    "mandatory": false,
+                    "display": [
+                        {
+                            "name": "Issuing Jurisdiction",
+                            "locale": "en"
+                        }
+                    ]
+                }
+            ]
+        },
+        "issuer_config": {
+            "issuing_authority": "Test PID issuer",
+            "organization_id": "EUDI Wallet Reference Implementation",
+            "validity": 90,
+            "organization_name": "Test PID issuer",
+            "namespace": "eu.europa.ec.eudi.pid.1"
+        }
+    }
+}

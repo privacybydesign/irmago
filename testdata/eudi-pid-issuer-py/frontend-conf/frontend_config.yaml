@@ -1,0 +1,7 @@
+# Adapted from frontend_config_example.yaml of eu-digital-identity-wallet/eudi-srv-web-issuing-frontend-eudiw-py v0.11.0.
+service_url: "https://localhost:8443/eudi-pid-issuer-py"
+log_dir: "/tmp/issuer_frontend/logs/logs.log"
+frontend_id: "default"
+backend_url: "http://localhost:5000"
+# The backend's backend_api_key.
+backend_api_key: "irmago-test-backend-api-key"

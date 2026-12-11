@@ -1,14 +1,20 @@
 package sessiontest
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"maps"
+	"math/big"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +30,7 @@ import (
 // credential whose `vct` is a non-URL identifier — concretely
 // `urn:eudi:pid:1` — emitted by the EUDI reference Python PID issuer
 // (eu-digital-identity-wallet/eudi-srv-web-issuing-eudiw-py, pinned to
-// v0.9.4 in docker-compose.yml).
+// v0.11.0 in docker-compose.yml).
 //
 // The default veramo-agent (used by the other openid4vci_*_test.go tests)
 // always derives `vct` from `baseUrl + path`, so it cannot emit non-URL vcts.
@@ -220,22 +226,16 @@ func issuePidViaPythonIssuer(
 }
 
 // pidOfferResponse is what createPidOfferViaPythonIssuer returns to callers.
-// The Python issuer's /credentialOfferReq2 returns the offer JSON itself
-// (not a URL), and embeds the tx_code value in `grants.<grant>.tx_code.value`
-// (a non-standard but useful-for-tests extension we read out here).
 type pidOfferResponse struct {
-	URI    string // openid-credential-offer://... reconstructed from the JSON
-	TxCode string // value of grants[pre-authorized_code].tx_code.value
+	URI    string // openid-credential-offer://... built from the offer JSON
+	TxCode string // the transaction code, which the issuer returns next to the offer
 }
 
-// createPidOfferViaPythonIssuer posts an unsigned-JWT-shaped request to the
-// Python issuer's /credentialOfferReq2 endpoint. The endpoint decodes the
-// payload without verifying the signature (see app/preauthorization.py in
-// the upstream repo), so the header and signature segments can be empty.
+// createPidOfferViaPythonIssuer has the Python issuer mint a PID offer.
 func createPidOfferViaPythonIssuer(t *testing.T, data pidUserData) pidOfferResponse {
 	t.Helper()
 
-	requestPayload := map[string]any{
+	offerJSON, txCode := orderOfferViaPythonIssuer(t, map[string]any{
 		"credentials": []map[string]any{
 			{
 				"credential_configuration_id": eudiPidIssuerPyCredentialConfigID,
@@ -246,69 +246,77 @@ func createPidOfferViaPythonIssuer(t *testing.T, data pidUserData) pidOfferRespo
 				},
 			},
 		},
-	}
-	payloadJSON, err := json.Marshal(requestPayload)
-	require.NoError(t, err)
-
-	// Construct a JWT-shape "header.payload.signature" where header and
-	// signature are empty objects/strings. The issuer only base64url-decodes
-	// the payload segment.
-	emptyHeader := base64.RawURLEncoding.EncodeToString([]byte("{}"))
-	payloadSeg := base64.RawURLEncoding.EncodeToString(payloadJSON)
-	jwtShape := emptyHeader + "." + payloadSeg + "."
-
-	form := url.Values{}
-	form.Set("request", jwtShape)
-
-	req, err := http.NewRequest(http.MethodPost,
-		eudiPidIssuerPyURL+"/credentialOfferReq2",
-		strings.NewReader(form.Encode()))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode,
-		"Python issuer /credentialOfferReq2 should accept the request")
-
-	var offerJSON map[string]any
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&offerJSON))
-
-	txCode := extractTxCodeValue(t, offerJSON)
-	// The Python issuer ships a non-standard `tx_code.value` field in the
-	// offer response (see app/preauthorization.py upstream). Assert it's
-	// present so a future upstream schema change fails loudly here instead
-	// of as a generic "session error" downstream.
-	require.NotEmpty(t, txCode,
-		"Python issuer offer must embed grants.<pre-authorized_code>.tx_code.value (non-standard upstream extension)")
-	offerBytes, err := json.Marshal(offerJSON)
-	require.NoError(t, err)
-
-	uri := "openid-credential-offer://?credential_offer=" + url.QueryEscape(string(offerBytes))
-	return pidOfferResponse{URI: uri, TxCode: txCode}
+	})
+	return pidOfferResponse{URI: offerUriFromJson(t, offerJSON), TxCode: txCode}
 }
 
-func extractTxCodeValue(t *testing.T, offer map[string]any) string {
+// orderOfferViaPythonIssuer posts a signed order and returns the offer and its transaction code.
+func orderOfferViaPythonIssuer(t *testing.T, requestPayload map[string]any) (map[string]any, string) {
 	t.Helper()
-	grants, ok := offer["grants"].(map[string]any)
-	require.True(t, ok, "credential offer missing grants")
-	preAuth, ok := grants["urn:ietf:params:oauth:grant-type:pre-authorized_code"].(map[string]any)
-	require.True(t, ok, "credential offer missing pre-authorized_code grant")
-	tx, ok := preAuth["tx_code"].(map[string]any)
-	if !ok {
-		return ""
+
+	status, body := postAvMdocOfferRequest(t, requestPayload)
+	require.Equal(t, http.StatusOK, status, "Python issuer /credentialOfferReq2 should accept the order: %s", body)
+
+	var response struct {
+		CredentialOffer map[string]any `json:"credential_offer"`
+		TxCode          json.Number    `json:"tx_code"`
 	}
-	switch v := tx["value"].(type) {
-	case string:
-		return v
-	case float64:
-		// JSON unmarshals all numbers as float64. The Python issuer emits the
-		// tx_code value as a JSON number; we render it back as a decimal string.
-		return fmt.Sprintf("%d", int64(v))
-	default:
-		return ""
+	require.NoError(t, json.Unmarshal([]byte(body), &response))
+	require.NotEmpty(t, response.CredentialOffer, "the answer must carry the offer: %s", body)
+	require.NotEmpty(t, response.TxCode, "the answer must carry the transaction code: %s", body)
+	return response.CredentialOffer, response.TxCode.String()
+}
+
+// offerRequesterIdentity mints a key and a certificate for it, signed by the
+// test CA the issuer trusts, to sign orders with.
+func offerRequesterIdentity(t *testing.T) (*ecdsa.PrivateKey, []byte) {
+	t.Helper()
+
+	base := filepath.Join(testdataFolder, "eudi-pid-issuer-py", "certs")
+
+	caKeyPEM, err := os.ReadFile(filepath.Join(base, "ca.key"))
+	require.NoError(t, err)
+	caKeyBlock, _ := pem.Decode(caKeyPEM)
+	require.NotNil(t, caKeyBlock, "the CA key should be PEM")
+	caKey, err := x509.ParseECPrivateKey(caKeyBlock.Bytes)
+	require.NoError(t, err)
+
+	caCertBlock, _ := pem.Decode(readEudiPidIssuerPyCA(t))
+	require.NotNil(t, caCertBlock, "the CA certificate should be PEM")
+	caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
+	require.NoError(t, err)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: "Yivi Test Offer Requester"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
 	}
+	certDER, err := x509.CreateCertificate(rand.Reader, template, caCert, &key.PublicKey, caKey)
+	require.NoError(t, err)
+
+	return key, certDER
+}
+
+// signOfferRequest signs an order with x5c; the issuer requires iat and exp at most an hour apart.
+func signOfferRequest(t *testing.T, key *ecdsa.PrivateKey, certDER []byte, requestPayload map[string]any) string {
+	t.Helper()
+
+	claims := maps.Clone(requestPayload)
+	now := time.Now().Unix()
+	claims["iat"] = now
+	claims["exp"] = now + 300
+
+	header, err := json.Marshal(map[string]any{"alg": "ES256", "typ": "JWT", "x5c": x5cHeader(certDER)})
+	require.NoError(t, err)
+	payload, err := json.Marshal(claims)
+	require.NoError(t, err)
+
+	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
+	return input + "." + signJwtES256(t, key, input)
 }
 
 func readEudiPidIssuerPyCA(t *testing.T) []byte {
