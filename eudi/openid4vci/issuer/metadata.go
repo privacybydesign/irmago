@@ -28,9 +28,7 @@ func (s *Server) issuerMetadata() metadata.CredentialIssuerMetadata {
 	return m
 }
 
-// authorizationServerMetadata is our own struct: irmago's type always writes
-// authorization_endpoint, and there is none, because only the pre-authorized
-// code grant is supported.
+// Own struct: irmago's type always writes authorization_endpoint, and there is none.
 type authorizationServerMetadata struct {
 	Issuer        string `json:"issuer"`
 	TokenEndpoint string `json:"token_endpoint"`

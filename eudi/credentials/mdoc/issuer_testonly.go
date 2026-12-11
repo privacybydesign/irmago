@@ -11,8 +11,6 @@ import (
 	"math/big"
 	"time"
 
-	cose "github.com/veraison/go-cose"
-
 	"github.com/privacybydesign/irmago/eudi/credentials/statuslist"
 )
 
@@ -20,60 +18,16 @@ import (
 // ISSUER
 // ============================================================
 
-const (
-	// minSaltLength is the floor ISO/IEC 18013-5 puts on an IssuerSignedItem's
-	// random value: at least 16 bytes.
-	minSaltLength = 16
+// TestIssuerDNSName is the DS certificate SAN, and so the IssuerIdentifier
+// every credential this issuer mints is stored under. Exported because tests
+// in other packages assert against it.
+const TestIssuerDNSName = "test-av-issuer.localhost"
 
-	// saltLength is what this issuer actually generates. At the floor rather than
-	// above it because nothing here needs the extra bytes, and every byte is
-	// carried by every disclosed item on every presentation.
-	saltLength = 16
-
-	// TestIssuerDNSName is the DS certificate SAN, and so the IssuerIdentifier
-	// every credential this issuer mints is stored under. Exported because tests
-	// in other packages assert against it.
-	TestIssuerDNSName = "test-av-issuer.localhost"
-)
-
-// credentialValidityPeriod is how long an issued credential stays valid.
+// credentialValidityDays is how long an issued credential stays valid.
 // ISO/IEC 18013-5 sets no bound, so this is a choice rather than a rule; three
 // months is what the EUDI Age Verification Blueprint recommends as a maximum and
 // is short enough to be unremarkable for any other docType.
-const credentialValidityPeriod = 90 * 24 * time.Hour
-
-// issuedValidityInfo builds the ValidityInfo for a credential issued now.
-//
-// The timestamps are coarsened to midnight UTC. ISO/IEC 18013-5 9.1.2.4 advises
-// an issuer to keep their precision low enough that they do not help link
-// presentations together — a per-second timestamp is as good a correlator as
-// the credential it is meant to protect, which matters most for the batches of
-// single-use credentials issued precisely so a holder cannot be followed between
-// relying parties. The EU reference issuer does the same; see is_batch_credential
-// in its formatter_func.py, which zeroes hour, minute and second.
-//
-// Truncating downwards rather than rounding keeps validFrom in the past, so a
-// credential is never briefly not-yet-valid against a verifier whose clock trails
-// ours.
-//
-// Consequence worth knowing before changing it: coarsening puts `signed` hours
-// before the document signer's NotBefore, which is why 9.3.1 step 5's first
-// bullet cannot be enforced until DS certificates are issued with a backdated
-// NotBefore.
-func issuedValidityInfo(now time.Time) ValidityInfo {
-	now = now.UTC().Truncate(24 * time.Hour)
-	return ValidityInfo{
-		Signed:     now,
-		ValidFrom:  now,
-		ValidUntil: now.Add(credentialValidityPeriod),
-	}
-}
-
-// Editing saltLength below the ISO floor fails the build: the subtraction is a
-// negative constant, which does not convert to uint. The runtime check in Issue
-// still stands, for a salt whose length is ever decided at runtime rather than
-// by this constant.
-const _ = uint(saltLength - minSaltLength)
+const credentialValidityDays = 90
 
 // TestIssuer mints mdocs for tests. It is not, and is not on a path to
 // becoming, a production issuer.
@@ -94,11 +48,9 @@ const _ = uint(saltLength - minSaltLength)
 // online one, and has its IACA signed by the EU AV Blueprint root CA. None of
 // that is modelled here, which is the other reason this stays in tests.
 //
-// It lives in the production package rather than a mdoctest subpackage only
-// because it needs nine unexported helpers from it (tag24Wrap, tdateEncMode,
-// hashTag24Item, coseKeyFromECDSA, issuedValidityInfo, the EKU check and the
-// salt constants). Exporting those to move this out would widen the package's
-// real API to relocate test code, which is the worse trade.
+// It signs through IssuerSigner, the production signer; only its throwaway
+// certificate chain is test-only. It lives in the production package because it
+// reads the unexported DS key fields and EKU constant.
 type TestIssuer struct {
 	iacakey  *ecdsa.PrivateKey
 	iacacert *x509.Certificate
@@ -225,21 +177,6 @@ func (iss *TestIssuer) DSCert() *x509.Certificate {
 	return iss.dscert
 }
 
-// shuffleIdentifiers randomizes identifiers in place using a
-// cryptographically secure Fisher-Yates shuffle. See the comment in
-// Issue() for why this must be random rather than sorted.
-func shuffleIdentifiers(identifiers []string) error {
-	for i := len(identifiers) - 1; i > 0; i-- {
-		jBig, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
-		if err != nil {
-			return fmt.Errorf("generate shuffle index: %w", err)
-		}
-		j := int(jBig.Int64())
-		identifiers[i], identifiers[j] = identifiers[j], identifiers[i]
-	}
-	return nil
-}
-
 // Issue builds and signs an mDoc for the given claims
 // holderPub is the holder's device public key — gets embedded in MSO.deviceKeyInfo
 // This locks the credential to the specific device that generated that key pair
@@ -251,153 +188,11 @@ func (iss *TestIssuer) Issue(docType string, namespace string, claims map[string
 // the MSO's `status` field (draft-ietf-oauth-status-list-15 §6.3.2), for
 // tests exercising status-aware verification. A nil status is Issue.
 func (iss *TestIssuer) IssueWithStatus(docType string, namespace string, claims map[string]any, holderPub *ecdsa.PublicKey, status *statuslist.StatusClaim) (*MDoc, error) {
-	// ── Build IssuerSignedItems ──────────────────────────────────
-	// Claim order is randomized — deliberately NOT sorted — before
-	// digestID assignment. A deterministic order (e.g. alphabetical, which
-	// an earlier version of this code used) lets a verifier infer the
-	// relative order of UNDISCLOSED claims from a disclosed one's
-	// digestID: for a small, guessable vocabulary like this profile's
-	// age_over_NN thresholds, "digestID 1 = age_over_18 out of 3 total"
-	// reveals there's one undisclosed claim below 18 and one above it,
-	// even though neither was ever disclosed. A fresh cryptographically
-	// random permutation per issuance removes that correlation entirely.
-	// Multipaz's MdocUtil.generateIssuerNameSpaces shuffles digest IDs for
-	// this exact same reason.
-	identifiers := make([]string, 0, len(claims))
-	for identifier := range claims {
-		identifiers = append(identifiers, identifier)
-	}
-	if err := shuffleIdentifiers(identifiers); err != nil {
-		return nil, fmt.Errorf("shuffle claim order: %w", err)
-	}
-
-	var items []IssuerSignedItem
-	digestID := uint64(0)
-
-	for _, identifier := range identifiers {
-		value := claims[identifier]
-		// A fresh random salt per item, without which the digest would be
-		// brute-forceable: SHA-256(true) is always the same, so a verifier holding
-		// the digest of an undisclosed boolean could simply hash both values and
-		// see which matches. That is not hypothetical for this profile, whose
-		// claims are all booleans.
-		salt := make([]byte, saltLength)
-		if _, err := rand.Read(salt); err != nil {
-			return nil, fmt.Errorf("generate salt: %w", err)
-		}
-		// Belt and braces against saltLength ever being edited down: the length is
-		// a security parameter rather than a formatting choice, and a shortened
-		// salt would leave every signature and digest still verifying, so nothing
-		// downstream would notice.
-		if len(salt) < minSaltLength {
-			return nil, fmt.Errorf(
-				"salt is %d bytes, but ISO/IEC 18013-5 requires the IssuerSignedItem random value to be at least %d",
-				len(salt), minSaltLength)
-		}
-		item := IssuerSignedItem{
-			DigestID:          digestID,
-			Random:            salt,
-			ElementIdentifier: identifier,
-			ElementValue:      value,
-		}
-		items = append(items, item)
-		digestID++
-	}
-
-	// ── Compute valueDigests ─────────────────────────────────────
-	// Each digest = SHA-256(Tag24(CBOR(IssuerSignedItem)))
-	// These go into the MSO — signed by the DS key — binding values to the credential
-	valueDigests := make(map[uint64][]byte)
-	for _, item := range items {
-		digest, err := hashTag24Item(item)
-		if err != nil {
-			return nil, fmt.Errorf("hash item: %w", err)
-		}
-		valueDigests[item.DigestID] = digest
-	}
-
-	// ── Embed holder's device public key into MSO ────────────────
-	deviceKey, err := coseKeyFromECDSA(holderPub)
+	signer := IssuerSigner{Key: iss.dskey, X5Chain: [][]byte{iss.dscert.Raw, iss.iacacert.Raw}}
+	signed, err := signer.Sign(docType, map[string]map[string]any{namespace: claims},
+		IssuedValidityInfo(time.Now(), credentialValidityDays), holderPub, status)
 	if err != nil {
-		return nil, fmt.Errorf("convert holder pub key: %w", err)
+		return nil, err
 	}
-
-	// ── Build MSO ────────────────────────────────────────────────
-	// Validity timestamps are coarsened; see issuedValidityInfo for why.
-	mso := MSO{
-		Version:         "1.0",
-		DigestAlgorithm: "SHA-256",
-		ValueDigests:    map[string]map[uint64][]byte{namespace: valueDigests},
-		DocType:         docType,
-		ValidityInfo:    issuedValidityInfo(time.Now()),
-		DeviceKeyInfo:   DeviceKeyInfo{DeviceKey: deviceKey},
-		Status:          status,
-	}
-
-	// MSO travels as Tag24(CBOR(MSO)) inside issuerAuth's payload — per ISO
-	// 18013-5's MobileSecurityObjectBytes = #6.24(bstr .cbor
-	// MobileSecurityObject), and directly confirmed by the AV Blueprint's
-	// own worked example (Annex A §A.11 shows "24(<<{...}>>)" for the MSO
-	// payload, not a bare map).
-	msoBytes, err := tag24WrapWithMode(mso, tdateEncMode)
-	if err != nil {
-		return nil, fmt.Errorf("wrap mso: %w", err)
-	}
-
-	// ── Sign MSO with DS key (NOT IACA key) ──────────────────────
-	// COSE_Sign1 structure: [protected, unprotected, payload, signature]
-	// protected:    {alg: -7} = ES256 — included in signature, prevents algorithm swap
-	// unprotected:  {33: [DS cert, IACA cert]} = x5chain — not in signature, just transport hint
-	// payload:      MSO bytes
-	// signature:    ECDSA(dskey, SHA-256(Sig_structure))
-	signer, err := cose.NewSigner(cose.AlgorithmES256, iss.dskey)
-	if err != nil {
-		return nil, fmt.Errorf("create signer: %w", err)
-	}
-
-	// UntaggedSign1Message, not Sign1Message: ISO 18013-5's `IssuerAuth =
-	// COSE_Sign1` is RFC 8152's bare four-element array, and go-cose's
-	// Sign1Message marshals the COSE_Sign1_Tagged form instead (prefixing tag
-	// 18, 0xd2). The tag sits outside Sig_structure, so this changes only the
-	// envelope, never the signature.
-	msg := cose.UntaggedSign1Message{Headers: cose.NewSign1Message().Headers,
-		Payload: msoBytes}
-	msg.Headers.Protected.SetAlgorithm(cose.AlgorithmES256)
-
-	// x5chain header 33: [DS cert DER, IACA cert DER]
-	// EU root NOT included — verifier has it pre-installed in their trust store
-	// DS cert = leaf (verifier uses its public key to verify MSO signature)
-	// IACA cert = intermediate (verifier uses it to verify DS cert)
-	chain := [][]byte{
-		iss.dscert.Raw,   // leaf
-		iss.iacacert.Raw, // intermediate
-	}
-	msg.Headers.Unprotected[int64(33)] = chain
-
-	if err := msg.Sign(rand.Reader, nil, signer); err != nil {
-		return nil, fmt.Errorf("sign mso: %w", err)
-	}
-
-	coseBytes, err := msg.MarshalCBOR()
-	if err != nil {
-		return nil, fmt.Errorf("marshal cose: %w", err)
-	}
-
-	// ── Tag-24 wrap each item for NameSpaces ─────────────────────
-	tag24Items := make([]Tag24Item, len(items))
-	for i, item := range items {
-		wrapped, err := tag24Wrap(item)
-		if err != nil {
-			return nil, fmt.Errorf("wrap item: %w", err)
-		}
-		tag24Items[i] = Tag24Item{EncodedItem: wrapped}
-	}
-
-	return &MDoc{
-		DocType: docType,
-		IssuerSigned: IssuerSigned{
-			NameSpaces: map[string][]Tag24Item{namespace: tag24Items},
-			IssuerAuth: coseBytes,
-		},
-	}, nil
+	return &MDoc{DocType: docType, IssuerSigned: signed}, nil
 }

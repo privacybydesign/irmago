@@ -9,8 +9,6 @@ import (
 
 func nonceKey(nonce string) string { return "openid4vci:nonce:" + nonce }
 
-// handleNonce hands out a c_nonce; the credential endpoint removes it when a
-// proof uses it, so each nonce works once.
 func (s *Server) handleNonce(w http.ResponseWriter, _ *http.Request) {
 	nonce := rand.Text()
 	if err := s.store.StoreToken(nonceKey(nonce), ""); err != nil {

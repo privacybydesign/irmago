@@ -14,7 +14,6 @@ import (
 
 var Logger *logrus.Logger
 
-// How long codes, access tokens and nonces stay valid.
 const storageTTL = 10 * time.Minute
 
 var IssuerCmd = &cobra.Command{

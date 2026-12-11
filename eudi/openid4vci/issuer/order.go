@@ -21,8 +21,6 @@ type orderRequest struct {
 	Claims map[string]any `json:"claims"`
 }
 
-// handleOrder lets the requestor order a credential; the answer is the offer
-// for the wallet.
 func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	// Hashed first, because ConstantTimeCompare returns early on a length difference.

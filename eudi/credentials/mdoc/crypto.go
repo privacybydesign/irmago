@@ -359,7 +359,10 @@ func ecdhCurveFor(curve elliptic.Curve) (ecdh.Curve, bool) {
 // tag, which is internally self-consistent for this program's own
 // issuer/verifier round trip but is not what any conformant verifier would
 // expect to parse.
+//
+// Sorted map keys make the signed MSO bytes reproducible; Go's map order would not.
 var tdateEncMode, _ = cbor.EncOptions{
+	Sort:    cbor.SortCoreDeterministic,
 	Time:    cbor.TimeRFC3339,
 	TimeTag: cbor.EncTagRequired,
 }.EncMode()

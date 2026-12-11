@@ -23,8 +23,6 @@ type Server struct {
 	signer *mdocSigner
 }
 
-// New checks the config and loads the document signer, so a wrong key stops
-// startup instead of an issuance.
 func New(cfg Config, store Storage) (*Server, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err

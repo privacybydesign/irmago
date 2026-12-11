@@ -1,7 +1,4 @@
-// Package issuer is an OpenID4VCI credential issuer for mdocs. A requestor
-// (such as go-passport-issuer) orders a credential with the claim values it
-// checked; the server answers with an offer, and the wallet fetches a batch of
-// mdocs with the pre-authorized code grant.
+// Package issuer is an OpenID4VCI issuer that signs mdocs on a requestor's order.
 package issuer
 
 import (
@@ -31,8 +28,7 @@ type Config struct {
 	IssuerUrl  string `json:"issuer_url"`
 	ListenAddr string `json:"listen_addr"`
 	// Advertised to wallets and the most credentials one request gets.
-	BatchSize uint `json:"batch_size"`
-	// The requestor sends this as a Bearer token with each order.
+	BatchSize                uint                               `json:"batch_size"`
 	OrderToken               string                             `json:"order_token"`
 	DocumentSigner           DocumentSignerConfig               `json:"document_signer"`
 	CredentialConfigurations map[string]CredentialConfiguration `json:"credential_configurations"`
@@ -131,8 +127,6 @@ func validateProofOfAge(validityDays int, namespaces map[string]string, mandator
 	return nil
 }
 
-// claimNamespaces maps each claim name to its namespace, from the metadata's
-// claim paths [namespace, name], and lists the mandatory claims.
 func (cc CredentialConfiguration) claimNamespaces() (map[string]string, []string, error) {
 	if cc.Metadata.CredentialMetadata == nil || len(cc.Metadata.CredentialMetadata.Claims) == 0 {
 		return nil, nil, errors.New("credential_metadata.claims is empty")

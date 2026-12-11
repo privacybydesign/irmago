@@ -300,7 +300,7 @@ func TestSignRefusesMdocsThatOutliveTheDSCert(t *testing.T) {
 // made in go-passport-issuer, so the move changed nothing on the wire.
 func TestSignMatchesGoldenCBOR(t *testing.T) {
 	s := newTestSigner(t)
-	s.random = mathrand.NewChaCha8([32]byte{1})
+	s.signer.Rand = mathrand.NewChaCha8([32]byte{1})
 	deviceKey, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), bytes.Repeat([]byte{7}, 32))
 	require.NoError(t, err)
 

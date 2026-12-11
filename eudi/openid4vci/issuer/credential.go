@@ -68,7 +68,6 @@ func (s *Server) handleCredential(w http.ResponseWriter, r *http.Request) {
 	writeCredentials(w, credentials)
 }
 
-// authenticate returns the bearer access token and the session stored for it.
 func (s *Server) authenticate(r *http.Request) (string, Session, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" {
@@ -86,7 +85,6 @@ func (s *Server) authenticate(r *http.Request) (string, Session, bool) {
 	return token, session, true
 }
 
-// readCredentialRequest returns the jwt proofs, or the OID4VCI §8.3.1.2 error code.
 func (s *Server) readCredentialRequest(r *http.Request, session Session) ([]string, string) {
 	var req credentialRequestBody
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.CredentialConfigurationId == "" {
@@ -95,8 +93,7 @@ func (s *Server) readCredentialRequest(r *http.Request, session Session) ([]stri
 	if _, ok := s.cfg.CredentialConfigurations[req.CredentialConfigurationId]; !ok {
 		return nil, "unknown_credential_configuration"
 	}
-	// The order was for one credential configuration; the same claims must not
-	// end up in another.
+	// The order's claims must not end up in another credential configuration.
 	if req.CredentialConfigurationId != session.CredentialConfigurationId {
 		return nil, "invalid_credential_request"
 	}
@@ -106,7 +103,6 @@ func (s *Server) readCredentialRequest(r *http.Request, session Session) ([]stri
 	return req.Proofs.Jwt, ""
 }
 
-// verifyProofs returns one device key per proof and the distinct nonces they use.
 func verifyProofs(jwtProofs []string, issuer string, now time.Time) ([]*ecdsa.PublicKey, []string, error) {
 	keys := make([]*ecdsa.PublicKey, 0, len(jwtProofs))
 	var nonces []string
@@ -130,7 +126,6 @@ func verifyProofs(jwtProofs []string, issuer string, now time.Time) ([]*ecdsa.Pu
 	return keys, nonces, nil
 }
 
-// consumeNonces removes each nonce; it fails if one was unknown or already used.
 func (s *Server) consumeNonces(nonces []string) bool {
 	for _, nonce := range nonces {
 		if err := s.store.RemoveToken(nonceKey(nonce)); err != nil {
@@ -149,8 +144,7 @@ func writeCredentials(w http.ResponseWriter, credentials [][]byte) {
 	writeJson(w, http.StatusOK, map[string]any{"credentials": out})
 }
 
-// verifyProof checks a jwt key proof (OID4VCI Appendix F.1) and returns the
-// P-256 key from its jwk header and its nonce.
+// verifyProof checks a jwt key proof, OID4VCI Appendix F.1.
 func verifyProof(proof, issuer string, now time.Time) (*ecdsa.PublicKey, string, error) {
 	msg, err := jws.ParseString(proof)
 	if err != nil {

@@ -263,12 +263,12 @@ func TestIssuedValidityInfoIsCoarsened(t *testing.T) {
 	issuedAt, err := time.Parse(time.RFC3339, "2026-09-02T10:03:53Z")
 	require.NoError(t, err, "parse issuedAt: %v", err)
 
-	info := issuedValidityInfo(issuedAt)
+	info := IssuedValidityInfo(issuedAt, credentialValidityDays)
 
 	got := info.Signed.Format("15:04:05")
 	require.Equal(t, "00:00:00", got, "signed should be coarsened to midnight UTC, got %s", got)
 	require.True(t, info.ValidFrom.Equal(info.Signed), "validFrom %s should equal signed %s", info.ValidFrom, info.Signed)
 	require.True(t, info.ValidUntil.After(info.ValidFrom), "validUntil %s must be later than validFrom %s", info.ValidUntil, info.ValidFrom)
-	require.LessOrEqual(t, credentialValidityPeriod, 90*24*time.Hour,
-		"validity period %s exceeds the three-month maximum the AV Blueprint recommends", credentialValidityPeriod)
+	require.LessOrEqual(t, credentialValidityDays, 90,
+		"validity of %d days exceeds the three-month maximum the AV Blueprint recommends", credentialValidityDays)
 }

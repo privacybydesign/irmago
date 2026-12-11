@@ -9,8 +9,6 @@ import (
 	"github.com/privacybydesign/irmago/eudi/oauth2"
 )
 
-// Session travels from the order to the pre-authorized code, the access token
-// and the credential endpoint.
 type Session struct {
 	CredentialConfigurationId string `json:"credential_configuration_id"`
 	// Namespace -> claim name -> value.
@@ -36,7 +34,6 @@ type preAuthorizedCodeGrant struct {
 
 func preAuthorizedCodeKey(code string) string { return "openid4vci:pre-authorized-code:" + code }
 
-// newOffer stores a pre-authorized code for session and returns the offer that carries it.
 func newOffer(store Storage, cfg Config, session Session) (Offer, error) {
 	code := rand.Text()
 	raw, err := json.Marshal(session)

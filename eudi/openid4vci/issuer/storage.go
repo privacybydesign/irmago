@@ -19,7 +19,7 @@ var errNotFound = errors.New("not found")
 // Expired entries are removed at most this often: a sweep scans them all under the lock.
 const sweepInterval = time.Minute
 
-// MemoryStorage is a Storage in memory.
+// MemoryStorage keeps codes, tokens and nonces in memory.
 // shortcut: in memory, so one instance only; add Redis before running more than one.
 type MemoryStorage struct {
 	mu        sync.Mutex
@@ -34,7 +34,6 @@ type memoryEntry struct {
 	expires time.Time
 }
 
-// NewMemoryStorage forgets every entry ttl after it was stored.
 func NewMemoryStorage(ttl time.Duration) *MemoryStorage {
 	return &MemoryStorage{ttl: ttl, now: time.Now, entries: map[string]memoryEntry{}}
 }
