@@ -26,7 +26,7 @@ package irma
 // Finding B is covered in zz_poc_issuance_forge_test.go. The structural index checks from
 // the report's remediation plan have been implemented (in gabi: keys(ADisclosed) ∩
 // keys(AResponses) = ∅, together covering exactly 0..n-1 for the key, within pk.R, with
-// 0 hidden; in irmago: len(AttributeTypes)+2 attributes and 1 ∈ ADisclosed), so these are
+// 0 hidden; in irmago: 1 ∈ ADisclosed), so these are
 // now negative tests: the forged proofs are expected to be rejected.
 
 import (

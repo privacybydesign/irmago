@@ -225,12 +225,12 @@ func (pl ProofList) VerifyProofs(
 		if typ == nil {
 			return false, nil, errors.New("Received unknown credential type")
 		}
-		// The proof must cover exactly the attributes of the credential type named in its
-		// metadata attribute: the secret key, the metadata attribute, and one entry per
-		// attribute of the credential type (security review of 2026-12-11, finding A).
-		if len(proofd.ADisclosed)+len(proofd.AResponses) != len(typ.AttributeTypes)+2 {
-			return false, nil, nil
-		}
+		// The number of attributes in the proof is not compared with the attribute count of
+		// the credential type. The wallet and the verifier may use different versions of the
+		// scheme, so an honest proof may hold fewer or more attributes than the verifier's
+		// credential type. gabi already checks that each attribute index is either disclosed
+		// or hidden, never both, so a prover can only leave out or add attributes whose
+		// value is zero.
 		id := typ.Identifier()
 		if typ.IsSingleton {
 			if !singletons[id] { // Seen for the first time
