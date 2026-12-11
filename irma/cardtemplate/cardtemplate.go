@@ -54,8 +54,8 @@ const (
 
 	// Placeholders that are not an attribute: the credential type's name and
 	// the issuer's name, both in the user's language.
-	PlaceholderName   = "yivi.name"
-	PlaceholderIssuer = "yivi.issuer"
+	PlaceholderCredentialName = "credential.name"
+	PlaceholderIssuerName     = "issuer.name"
 
 	// LabelPrefix comes before an attribute id in the placeholder for that
 	// attribute's name in the user's language, as in {{label.email}}.
@@ -222,14 +222,14 @@ func checkPlaceholders(svg []byte, attributeIDs []string) []string {
 		}
 		seen[name] = struct{}{}
 
-		if name == PlaceholderName || name == PlaceholderIssuer {
+		if name == PlaceholderCredentialName || name == PlaceholderIssuerName {
 			continue
 		}
 		id := strings.TrimPrefix(name, LabelPrefix)
 		if !attributeName.MatchString(id) {
 			problems = append(problems, fmt.Sprintf(
 				"placeholder {{%s}} is not allowed; use an attribute id, %s<attribute id>, %s or %s",
-				name, LabelPrefix, PlaceholderName, PlaceholderIssuer))
+				name, LabelPrefix, PlaceholderCredentialName, PlaceholderIssuerName))
 			continue
 		}
 		if known == nil {

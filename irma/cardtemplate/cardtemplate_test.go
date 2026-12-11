@@ -14,11 +14,11 @@ const goodCard = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 358 226" width="358" height="226">
   <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F2B640"/><stop offset="1" stop-color="#E9A21F"/></linearGradient></defs>
   <rect width="358" height="226" fill="url(#bg)"/>
-  <text x="62" y="30" font-family="Open Sans" font-size="13" font-weight="700" fill="#1D1D1B">{{yivi.name}}</text>
+  <text x="62" y="30" font-family="Open Sans" font-size="13" font-weight="700" fill="#1D1D1B">{{credential.name}}</text>
   <text x="62" y="48" font-family="Open Sans" font-size="12" font-weight="600" fill="#1D1D1B">{{email}}</text>
   <g font-family="Open Sans" font-size="10">
     <text x="20" y="120" fill="#1D1D1B">{{ label.domain }}<tspan x="20" dy="14" font-weight="bold">{{domain}}</tspan></text>
-    <text x="20" y="200" fill="#1D1D1B">{{yivi.issuer}}</text>
+    <text x="20" y="200" fill="#1D1D1B">{{issuer.name}}</text>
   </g>
 </svg>
 `
@@ -53,7 +53,7 @@ func TestCheckFindsEachProblem(t *testing.T) {
 		{"font in style", `font-weight="700"`, `style="font-family: Courier"`, "a style attribute sets a font"},
 		{"unknown attribute", `{{email}}`, `{{phone}}`, "placeholder {{phone}}: the credential type has no attribute phone"},
 		{"label of unknown attribute", `{{ label.domain }}`, `{{label.phone}}`, "placeholder {{label.phone}}: the credential type has no attribute phone"},
-		{"unknown yivi placeholder", `{{yivi.issuer}}`, `{{yivi.added}}`, "placeholder {{yivi.added}} is not allowed"},
+		{"unknown dotted placeholder", `{{issuer.name}}`, `{{issuer.logo}}`, "placeholder {{issuer.logo}} is not allowed"},
 		{"empty placeholder", `{{email}}`, `{{}}`, "placeholder {{}} is not allowed"},
 		{"not xml", `</svg>`, ``, "is not a valid SVG file"},
 		{"no namespace", ` xmlns="http://www.w3.org/2000/svg"`, ``, "is not a valid SVG file: the root element is not <svg xmlns="},

@@ -13,7 +13,7 @@ import (
 
 const testCard = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 358 226">
   <rect width="358" height="226" fill="#F2B640"/>
-  <text x="20" y="40" font-family="Open Sans" font-size="14" font-weight="700">{{yivi.name}}</text>
+  <text x="20" y="40" font-family="Open Sans" font-size="14" font-weight="700">{{credential.name}}</text>
   <text x="20" y="120" font-family="Open Sans" font-size="12">{{label.email}}: {{email}}</text>
 </svg>
 `
