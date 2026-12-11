@@ -167,3 +167,13 @@ func TestCheckSchemeUnsignedCard(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, problems)
 }
+
+// A scheme path may hold characters that are a pattern to filepath.Glob.
+func TestCheckSchemePathWithPatternCharacters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "my[a]scheme")
+	require.NoError(t, os.Rename(scheme(t, strings.Replace(goodCard, "{{email}}", "{{phone}}", 1), ""), dir))
+
+	problems, err := CheckScheme(dir, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"pbdf/Issues/email/card.svg: placeholder {{phone}}: the credential type has no attribute phone"}, problems)
+}

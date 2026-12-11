@@ -28,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -254,11 +253,21 @@ func checkPlaceholders(svg []byte, attributeIDs []string) []string {
 // leave them out of the index without saying so, and an unsigned file never
 // reaches a client.
 func CheckScheme(schemePath string, requireSigned bool) ([]string, error) {
-	cards, err := filepath.Glob(filepath.Join(schemePath, "*", "Issues", "*", FileName))
+	// Walk the folders, not filepath.Glob: a scheme path with a pattern
+	// character in it, such as "[", would match no card and skip every check.
+	// os.ReadDir returns the entries sorted by name.
+	issuers, err := os.ReadDir(schemePath)
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(cards)
+	var cards []string
+	for _, issuer := range issuers {
+		issues := filepath.Join(schemePath, issuer.Name(), "Issues")
+		credentials, _ := os.ReadDir(issues) // not an issuer folder, or no credential types
+		for _, credential := range credentials {
+			cards = append(cards, filepath.Join(issues, credential.Name(), FileName))
+		}
+	}
 
 	var signed map[string]struct{}
 	var problems []string
