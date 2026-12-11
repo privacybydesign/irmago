@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- A credential type in an issuer scheme can have a card template: the file `card.svg` in its folder, next to `logo.png`. It is an SVG picture of the credential as a card, in which a wallet replaces `{{placeholder}}` texts by the credential's values, the same way as in the SVG templates of SD-JWT VC type metadata. `irma scheme sign` now puts that file in the index, so clients download it with a scheme update. Nothing reads it yet. No other SVG file is signed
+- `irma scheme verify` and `irma scheme sign` check the format of every card template, and fail on any problem; `sign` also does so with `--noverification`. A card template must be a well-formed SVG file of at most 256 KiB with `viewBox="0 0 358 226"`. It may use no typeface but Open Sans, in weights 300 to 800. Its placeholders may only be an attribute id of the credential type, `label.<attribute id>`, `yivi.name` and `yivi.issuer`. `verify` also fails on a `card.svg` that is not in the index, which is what signing with an earlier version gives. Parsing a scheme does not run these checks, so clients and servers never refuse a scheme over a card template. Which SVG elements a card template uses is not checked: the file reaches a wallet as it is signed, and what a wallet draws of it is up to the wallet. The checks are in the new `irma/cardtemplate` package
+
 ### Security
 - Go is updated to 1.27.5 (`go.mod` and the Docker images), which fixes [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037), [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039), [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049), [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) in `net/http`, `net/http/httputil`, `mime/multipart` and `encoding/json`
 
