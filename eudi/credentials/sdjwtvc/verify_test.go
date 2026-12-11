@@ -1,6 +1,9 @@
 package sdjwtvc
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -117,13 +120,28 @@ func Test_HolderVerificationProcessor_IssuerSignedJwt_WithInvalidTypHeader_Fails
 	require.Error(t, err, "failed to parse JWT: jwt.Parse: failed to parse token: jws.Verify: key provider 0 failed: invalid 'typ' header: jwt")
 }
 
-func Test_HolderVerificationProcessor_BothX5cAndKidHeaders_Fails(t *testing.T) {
-	// A JWT carrying both x5c and kid must be rejected: if both were accepted the kid
-	// branch would overwrite the x5c key provider and the X.509 trust/CRL check would be
-	// silently skipped, allowing a forged credential to verify against the kid-resolved key.
-	bothKeyReferences := newWorkingSdJwtVcTestConfig().
-		withKidHeader("did:jwk:attacker#0")
-	errorTestCaseHolder(t, bothKeyReferences, "both 'x5c' and 'kid' headers are present")
+// The EUDI reference issuer (v0.11.0) sends kid next to x5c. The x5c chain decides.
+func Test_HolderVerificationProcessor_BothX5cAndKidHeaders_VerifiesAgainstX5c(t *testing.T) {
+	noErrorTestCaseHolder(t, newWorkingSdJwtVcTestConfig().withKidHeader("did:jwk:attacker#0"), "x5c with kid")
+}
+
+// Signed by the key the kid names, with an iss to match, so only the x5c chain can refuse it.
+func Test_HolderVerificationProcessor_BothX5cAndKidHeaders_SignedByKidKey_Fails(t *testing.T) {
+	attackerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	pubJwk, err := jwk.Import[jwk.Key](attackerKey.Public())
+	require.NoError(t, err)
+	doc, err := (&didjwk.DocumentBuilder{}).FromJwk(pubJwk)
+	require.NoError(t, err)
+
+	forged := newWorkingSdJwtVcTestConfig().
+		withIssuerPrivateKey(attackerKey).
+		withIssuerUrl(doc.ID, false).
+		withKidHeader(doc.ID + "#0")
+	sdjwtvc := createTestSdJwtVc(t, forged)
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+	_, err = NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.Error(t, err)
 }
 
 func Test_HolderVerificationProcessor_InvalidSdJwtVc_MissingTrailingTilde_Fails(t *testing.T) {
