@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.7.2] - 2026-12-14
 ### Added
 - The wallet treats an idemix credential as revoked when verifiers refuse it because of the key that signed it: the credential was signed after that key's expiry date. An issuer can stop all credentials under its old keys at once by giving those keys the expiry date -1 in a scheme update. The wallet shows such a credential as revoked and no longer uses it in sessions. It works this out from the scheme each time, so a later scheme update that restores the keys makes the credential usable again.
 - The wallet signals `CredentialsChanged` after every IRMA scheme update, so the app reads its credentials again and shows them as the updated scheme says.
@@ -1024,7 +1026,8 @@ This release contains several large new features. In particular, the shoulder su
 - Combined issuance-disclosure requests with two schemes one of which has a keyshare server now work as expected
 - Various other bugfixes
 
-[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/privacybydesign/irmago/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/privacybydesign/irmago/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/privacybydesign/irmago/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/privacybydesign/irmago/compare/v1.6.0...v1.6.1
