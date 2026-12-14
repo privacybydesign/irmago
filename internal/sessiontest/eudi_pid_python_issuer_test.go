@@ -103,7 +103,7 @@ func testEudiPidPythonIssuerIssuesPidWithNonUrlVct(t *testing.T) {
 		expectedAttr{Path: []any{"date_of_issuance"}, DisplayName: new("Issuance Date"), Value: strVal(today)},
 		expectedAttr{Path: []any{"date_of_expiry"}, DisplayName: new("Expiry Date"), Value: strVal(expiry)},
 		expectedAttr{Path: []any{"issuing_authority"}, DisplayName: new("Issuance Authority"), Value: strVal("Test PID issuer")},
-		expectedAttr{Path: []any{"issuing_country"}, DisplayName: new("Issuing Country"), Value: strVal("FC")},
+		expectedAttr{Path: []any{"issuing_country"}, DisplayName: new("Issuing Country"), Value: strVal("NL")},
 	)
 }
 

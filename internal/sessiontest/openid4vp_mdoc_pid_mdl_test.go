@@ -115,6 +115,21 @@ func testPidAndMdlMdocIssuance(t *testing.T) {
 	require.Contains(t, mdl.CredentialInstanceIds, clientmodels.Format_MsoMdoc)
 	require.Greater(t, *mdl.BatchInstanceCountsRemaining[clientmodels.Format_MsoMdoc], uint(1))
 
+	// ISO/IEC 18013-5: they must name the country of the document signer certificate (C=NL).
+	for _, element := range []struct {
+		cred *clientmodels.Credential
+		path []any
+	}{
+		{pid, []any{pidMdocNamespace, "issuing_country"}},
+		{mdl, []any{mdlNamespace, "issuing_country"}},
+		{mdl, []any{mdlNamespace, "un_distinguishing_sign"}},
+	} {
+		attr := findAttr(element.cred.Attributes, element.path...)
+		require.NotNil(t, attr, "%v missing", element.path)
+		require.NotNil(t, attr.Value.String, "%v is not a string", element.path)
+		require.Equal(t, "NL", *attr.Value.String, "%v", element.path)
+	}
+
 	logs, err := c.LoadNewestLogs(100)
 	require.NoError(t, err)
 	require.Len(t, logs, 2, "one issuance entry per credential and nothing else")

@@ -123,7 +123,9 @@ countries:
         private_key_path: "/etc/eudiw/pid-issuer-dev/privKey/issuer.key"
         private_key_password: null
         certificate_path: "/etc/eudiw/pid-issuer-dev/cert/issuer.der"
-    un_distinguishing_sign: "FC"
+    # FC and AV are no countries; both must name the signer certificate's country (C=NL).
+    issuing_country: "NL"
+    un_distinguishing_sign: "NL"
     supported_credential_ids:
       - "eu.europa.ec.eudi.pid_vc_sd_jwt"
 
@@ -141,7 +143,8 @@ countries:
         private_key_path: "/etc/eudiw/pid-issuer-dev/privKey/issuer.key"
         private_key_password: null
         certificate_path: "/etc/eudiw/pid-issuer-dev/cert/issuer.der"
-    un_distinguishing_sign: "AV"
+    issuing_country: "NL"
+    un_distinguishing_sign: "NL"
     supported_credential_ids:
       # doctype eu.europa.ec.av.1. The issuer advertises every upstream
       # configuration in its metadata regardless of this list; only what is
