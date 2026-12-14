@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The client accepts a JWT with a `kid` next to its `x5c`, as the SD-JWT VCs of the EUDI reference Python issuer v0.11.0 have: the signature is verified against the `x5c` chain and the `kid` is ignored. It used to refuse such a JWT. One signed by the key the `kid` names is still refused
-- The tests issue the age verification mdoc, PID and mDL from the EUDI reference Python issuer v0.11.0 (was v0.9.4). Since that version its `/credentialOfferReq2` only takes orders signed by a certificate it trusts and returns the transaction code next to the offer, and the age verification mdoc it publishes requires key attestations, which the client does not support; the tests use that configuration without them
+- The tests issue the age verification mdoc, PID and mDL from the EUDI reference Python issuer v0.11.0 (was v0.9.4). Since that version its `/credentialOfferReq2` only takes orders signed by a certificate it trusts and returns the transaction code next to the offer, and the age verification mdoc, PID and mDL it publishes require key attestations, which the client does not support; the tests use those configurations without them
 
 ### Security
 - Go is updated to 1.27.5 (`go.mod` and the Docker images), which fixes [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037), [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039), [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049), [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) in `net/http`, `net/http/httputil`, `mime/multipart` and `encoding/json`
