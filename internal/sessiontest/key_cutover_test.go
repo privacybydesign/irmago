@@ -73,14 +73,15 @@ func TestIssuerKeyCutover(t *testing.T) {
 	requireCutOverKeys(t, s.client.Configuration, cutoverIssuerID, cutoverNewCounter)
 	requireCutOverKeys(t, s.serverConf(), cutoverIssuerID, cutoverNewCounter)
 
-	// The old card is still in the wallet, and the wallet still offers and discloses it,
-	// but the server no longer accepts it. The wallet is told that the server rejected it as expired.
-	result := doSession(t, getDisclosureRequest(cutoverStudentID), s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
-	require.Equal(t, irma.ProofStatusExpired, result.ProofStatus)
-	requireRejectedAsExpired(t, result)
+	// The old card is still in the wallet, but the wallet now shows it as revoked and no longer
+	// uses it: it stops the session itself, before anything is sent to the server.
+	require.Equal(t, map[string]bool{oldStudentID: true}, s.studentCardsRevoked())
+	s.requireWalletStops(t, getDisclosureRequest(cutoverStudentID))
 
-	// It also survives a restart of the wallet: the new key is still there.
+	// It also survives a restart of the wallet: the new key is still there, and the old card
+	// is still shown as revoked.
 	s.restartWallet(t)
+	require.Equal(t, map[string]bool{oldStudentID: true}, s.studentCardsRevoked())
 	s.client.Configuration.SchemeManagers[cutoverSchemeID].URL = scheme.url
 	requireCutOverKeys(t, s.client.Configuration, cutoverIssuerID, cutoverNewCounter)
 
@@ -92,24 +93,28 @@ func TestIssuerKeyCutover(t *testing.T) {
 	s.installPrivateKey(t, "irma-demo.RU", cutoverNewCounter, newPrivateKey)
 
 	// The user keeps the old card and gets a card with other data. The server signs it with the new
-	// key. The wallet now holds both: the new one is accepted, the old one still is not.
+	// key. The wallet now holds both. It uses the new one, which is accepted, and still refuses
+	// to use the old one.
 	doSession(t, getIssuanceRequest(false), s.client, s.server, nil, nil, nil, nil)
-	require.Len(t, s.studentCards(), 2)
 	require.Contains(t, s.studentCardHashes(), oldCardHash)
+	require.Equal(t, map[string]bool{oldStudentID: true, "s1234567": false}, s.studentCardsRevoked())
+	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, ""))
 	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, "s1234567"))
-	require.Equal(t, irma.ProofStatusExpired, s.discloseStudentID(t, oldStudentID))
+	oldOnly := getDisclosureRequest(cutoverStudentID)
+	oldOnly.Disclose[0][0][0].Value = &oldStudentID
+	s.requireWalletStops(t, oldOnly)
 
 	// The user gets the old card again, with the same data. The wallet replaces the old card
 	// with the new one by itself, and the server accepts it again.
 	reissue := getIssuanceRequest(false)
 	reissue.Credentials[0].Attributes = oldCardAttributes
 	doSession(t, reissue, s.client, s.server, nil, nil, nil, nil)
-	require.Len(t, s.studentCards(), 2)
 	require.NotContains(t, s.studentCardHashes(), oldCardHash)
+	require.Equal(t, map[string]bool{oldStudentID: false, "s1234567": false}, s.studentCardsRevoked())
 	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, oldStudentID))
 }
 
-// A signature made with an old card after the cutover is refused. A signature that was made
+// A signature made with an old card after the cutover is refused by the server. A signature that was made
 // before the cutover, and that was accepted then, is also refused when it is verified again
 // after the cutover: SignedMessage.Verify applies the same key rule, at the time of the
 // signature's timestamp, and that rule does not depend on the time.
@@ -123,9 +128,10 @@ func TestIssuerKeyCutoverSignatures(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, irma.ProofStatusValid, status)
 
+	// Only the server has the cutover yet, so the wallet still signs with the old card.
 	scheme := publishScheme(t, s.testdata, "irma-demo")
 	scheme.cutOver(t, "RU", cutoverNewCounter)
-	scheme.updateTo(t, s.client.Configuration, s.serverConf())
+	scheme.updateTo(t, s.serverConf())
 
 	after := doSession(t, getSigningRequest(cutoverStudentID), s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
 	require.Equal(t, irma.ProofStatusExpired, after.ProofStatus)
@@ -135,16 +141,29 @@ func TestIssuerKeyCutoverSignatures(t *testing.T) {
 	_, status, err = before.Signature.Verify(s.serverConf(), nil)
 	require.NoError(t, err)
 	require.Equal(t, irma.ProofStatusExpired, status)
+
+	// Once the wallet has the cutover too, it no longer signs with the old card.
+	scheme.updateTo(t, s.client.Configuration)
+	s.requireWalletStops(t, getSigningRequest(cutoverStudentID))
 }
 
-// An issuance session that asks for a disclosure of an old card fails, and the wallet gets no
-// new card. The issuer has the new private key, so only the disclosure is the problem.
+// An issuance session that asks for a disclosure of an old card fails at the server, and the
+// wallet gets no new card. The issuer has the new private key, so only the disclosure is the
+// problem.
 func TestIssuerKeyCutoverIssuanceWithDisclosure(t *testing.T) {
 	s := newCutoverSetup(t)
 
+	// The issuer first adds its new key, and withdraws the old keys in a later scheme update.
+	// The wallet has only the first update: it knows the new key, and does not know yet that
+	// the old card is refused. The server has both.
 	scheme := publishScheme(t, s.testdata, "irma-demo")
-	s.installPrivateKey(t, "irma-demo.RU", cutoverNewCounter, scheme.cutOver(t, "RU", cutoverNewCounter))
+	newPrivateKey := scheme.addKey(t, "RU", cutoverNewCounter)
+	scheme.sign(t)
 	scheme.updateTo(t, s.client.Configuration, s.serverConf())
+	s.installPrivateKey(t, "irma-demo.RU", cutoverNewCounter, newPrivateKey)
+	scheme.expireKeys(t, "RU", 0, 1, 2)
+	scheme.sign(t)
+	scheme.updateTo(t, s.serverConf())
 
 	cardsBefore := len(s.client.CredentialInfoList())
 	result := doSession(t, getCombinedIssuanceRequest(cutoverStudentID), s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
@@ -163,6 +182,11 @@ func TestIssuerKeyCutoverIssuanceWithDisclosure(t *testing.T) {
 	// Nothing was issued.
 	require.Len(t, s.client.CredentialInfoList(), cardsBefore)
 	require.Len(t, s.studentCards(), 1)
+
+	// Once the wallet has the second update too, it stops such a session itself.
+	scheme.updateTo(t, s.client.Configuration)
+	s.requireWalletStops(t, getCombinedIssuanceRequest(cutoverStudentID))
+	require.Len(t, s.client.CredentialInfoList(), cardsBefore)
 }
 
 // SkipExpiryCheck lets a verifier accept cards that are past their own expiry date. It does not
@@ -170,15 +194,23 @@ func TestIssuerKeyCutoverIssuanceWithDisclosure(t *testing.T) {
 func TestIssuerKeyCutoverSkipExpiryCheck(t *testing.T) {
 	s := newCutoverSetup(t)
 
+	// Only the server has the cutover yet, so the wallet still discloses the old card.
 	scheme := publishScheme(t, s.testdata, "irma-demo")
 	scheme.cutOver(t, "RU", cutoverNewCounter)
-	scheme.updateTo(t, s.client.Configuration, s.serverConf())
+	scheme.updateTo(t, s.serverConf())
 
-	request := getDisclosureRequest(cutoverStudentID)
-	request.SkipExpiryCheck = []irma.CredentialTypeIdentifier{cutoverCredID}
-	result := doSession(t, request, s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
+	request := func() *irma.DisclosureRequest {
+		r := getDisclosureRequest(cutoverStudentID)
+		r.SkipExpiryCheck = []irma.CredentialTypeIdentifier{cutoverCredID}
+		return r
+	}
+	result := doSession(t, request(), s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
 	require.Equal(t, irma.ProofStatusExpired, result.ProofStatus)
 	requireRejectedAsExpired(t, result)
+
+	// The wallet does not use the old card for such a request either, once it has the cutover.
+	scheme.updateTo(t, s.client.Configuration)
+	s.requireWalletStops(t, request())
 }
 
 // Only the issuer that was cut over is affected: a card of another issuer in the same scheme
@@ -188,17 +220,77 @@ func TestIssuerKeyCutoverOtherIssuer(t *testing.T) {
 	familyname := irma.NewAttributeTypeIdentifier("irma-demo.MijnOverheid.fullName.familyname")
 	doSession(t, getNameIssuanceRequest(), s.client, s.server, nil, nil, nil, nil)
 
+	both := func() *irma.DisclosureRequest {
+		r := getDisclosureRequest(familyname)
+		r.AddSingle(cutoverStudentID, nil, nil)
+		return r
+	}
+
+	// Only the server has the cutover yet, so the wallet still discloses the old card.
 	scheme := publishScheme(t, s.testdata, "irma-demo")
 	scheme.cutOver(t, "RU", cutoverNewCounter)
-	scheme.updateTo(t, s.client.Configuration, s.serverConf())
+	scheme.updateTo(t, s.serverConf())
 
 	result := doSession(t, getDisclosureRequest(familyname), s.client, s.server, nil, nil, nil, nil)
 	require.Equal(t, irma.ProofStatusValid, result.ProofStatus)
-
-	both := getDisclosureRequest(familyname)
-	both.AddSingle(cutoverStudentID, nil, nil)
-	result = doSession(t, both, s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
+	result = doSession(t, both(), s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
 	require.Equal(t, irma.ProofStatusExpired, result.ProofStatus)
+
+	// The same once the wallet has the cutover too: it uses the card of the other issuer, and
+	// stops a session that also needs the old card.
+	scheme.updateTo(t, s.client.Configuration)
+	result = doSession(t, getDisclosureRequest(familyname), s.client, s.server, nil, nil, nil, nil)
+	require.Equal(t, irma.ProofStatusValid, result.ProofStatus)
+	s.requireWalletStops(t, both())
+}
+
+// The issuer can also do it in two scheme updates. First it only adds a new key, and issues
+// with it while the old cards still work. Later it withdraws the old keys. The card that was
+// issued with the new key in between is not affected by that.
+func TestIssuerKeyCutoverInTwoSteps(t *testing.T) {
+	s := newCutoverSetup(t)
+	oldCards := s.studentCards()
+	require.Len(t, oldCards, 1)
+	oldStudentID := oldCards[0].Attributes[cutoverStudentID][""]
+	const newStudentID = "s1234567"
+
+	// Step one: the new key. Nothing is withdrawn yet.
+	scheme := publishScheme(t, s.testdata, "irma-demo")
+	newPrivateKey := scheme.addKey(t, "RU", cutoverNewCounter)
+	scheme.sign(t)
+	scheme.updateTo(t, s.client.Configuration, s.serverConf())
+	s.installPrivateKey(t, "irma-demo.RU", cutoverNewCounter, newPrivateKey)
+
+	// The server now issues with the new key. Both cards are accepted.
+	doSession(t, getIssuanceRequest(false), s.client, s.server, nil, nil, nil, nil)
+	newCard := s.client.Attributes(cutoverCredID, 1)
+	require.NotNil(t, newCard)
+	require.Equal(t, uint(cutoverNewCounter), newCard.KeyCounter())
+	require.Equal(t, map[string]bool{oldStudentID: false, newStudentID: false}, s.studentCardsRevoked())
+	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, oldStudentID))
+	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, newStudentID))
+
+	// Step two: the old keys are withdrawn. Only the server has that update at first: it
+	// refuses the old card and still accepts the new one.
+	scheme.expireKeys(t, "RU", 0, 1, 2)
+	scheme.sign(t)
+	scheme.updateTo(t, s.serverConf())
+	require.Equal(t, irma.ProofStatusExpired, s.discloseStudentID(t, oldStudentID))
+	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, newStudentID))
+
+	// Then the wallet has it too. It shows only the old card as revoked and stops using it.
+	scheme.updateTo(t, s.client.Configuration)
+	requireCutOverKeys(t, s.client.Configuration, cutoverIssuerID, cutoverNewCounter)
+	require.Equal(t, map[string]bool{oldStudentID: true, newStudentID: false}, s.studentCardsRevoked())
+	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, ""))
+	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, newStudentID))
+	oldOnly := getDisclosureRequest(cutoverStudentID)
+	oldOnly.Disclose[0][0][0].Value = &oldStudentID
+	s.requireWalletStops(t, oldOnly)
+
+	// The server keeps issuing with the new key.
+	doSession(t, getIssuanceRequest(false), s.client, s.server, nil, nil, nil, nil)
+	require.Equal(t, map[string]bool{oldStudentID: true, newStudentID: false}, s.studentCardsRevoked())
 }
 
 // An issuer can also cut over only some of its keys. Cards under the other keys stay valid.
@@ -258,14 +350,19 @@ func TestIssuerKeyCutoverKeyshare(t *testing.T) {
 	scheme := publishScheme(t, s.testdata, "test")
 	scheme.expireKeys(t, "test")
 	scheme.sign(t)
-	scheme.updateTo(t, s.client.Configuration, s.serverConf())
+	scheme.updateTo(t, s.serverConf())
 	pk, err := s.serverConf().PublicKey(irma.NewIssuerIdentifier("test.test"), 3)
 	require.NoError(t, err)
 	require.Equal(t, int64(-1), pk.ExpiryDate)
 
+	// Only the server has the cutover yet, so the wallet still discloses the old card.
 	result = doSession(t, getDisclosureRequest(email), s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
 	require.Equal(t, irma.ProofStatusExpired, result.ProofStatus)
 	requireRejectedAsExpired(t, result)
+
+	// Once the wallet has it too, it stops the session itself.
+	scheme.updateTo(t, s.client.Configuration)
+	s.requireWalletStops(t, getDisclosureRequest(email))
 
 	// A card of another scheme is still accepted.
 	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, ""))
@@ -275,8 +372,8 @@ func TestIssuerKeyCutoverKeyshare(t *testing.T) {
 // The server has its own copy of the schemes and of its private keys, so that it can update
 // the schemes in place and receive a new private key without touching testdata.
 // The cutover can be taken back. When the old keys get their real expiry date again in a later
-// scheme update, the cards that were refused are accepted again: nothing about the refusal is
-// stored, not in the wallet and not at the server. Cards issued under the new key in the
+// scheme update, the cards that were refused are usable and accepted again: nothing about the
+// refusal is stored, not in the wallet and not at the server. Cards issued under the new key in the
 // meantime stay valid.
 func TestIssuerKeyCutoverTakenBack(t *testing.T) {
 	s := newCutoverSetup(t)
@@ -289,9 +386,10 @@ func TestIssuerKeyCutoverTakenBack(t *testing.T) {
 	newPrivateKey := scheme.cutOver(t, "RU", cutoverNewCounter)
 	scheme.updateTo(t, s.client.Configuration, s.serverConf())
 	s.installPrivateKey(t, "irma-demo.RU", cutoverNewCounter, newPrivateKey)
-	require.Equal(t, irma.ProofStatusExpired, s.discloseStudentID(t, oldStudentID))
+	s.requireWalletStops(t, getDisclosureRequest(cutoverStudentID))
 	doSession(t, getIssuanceRequest(false), s.client, s.server, nil, nil, nil, nil)
 	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, newStudentID))
+	require.Equal(t, map[string]bool{oldStudentID: true, newStudentID: false}, s.studentCardsRevoked())
 
 	// The old keys get their real expiry date back. The new key stays.
 	scheme.restoreKeys(t, s.testdata, "RU")
@@ -303,8 +401,10 @@ func TestIssuerKeyCutoverTakenBack(t *testing.T) {
 		require.Positive(t, pk.ExpiryDate)
 	}
 
-	// The old card is the same card as before, and it is accepted again. So is the new one.
+	// The old card is the same card as before. The wallet no longer shows it as revoked, and it
+	// is accepted again. So is the new one.
 	require.Subset(t, s.studentCardHashes(), oldCardHashes)
+	require.Equal(t, map[string]bool{oldStudentID: false, newStudentID: false}, s.studentCardsRevoked())
 	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, oldStudentID))
 	require.Equal(t, irma.ProofStatusValid, s.discloseStudentID(t, newStudentID))
 
@@ -383,6 +483,28 @@ func (s *cutoverSetup) studentCardHashes() (hashes []string) {
 		hashes = append(hashes, card.Hash)
 	}
 	return hashes
+}
+
+// studentCardsRevoked tells for each student card in the wallet, by its student ID, whether the
+// wallet shows it as revoked.
+func (s *cutoverSetup) studentCardsRevoked() map[string]bool {
+	revoked := map[string]bool{}
+	for _, card := range s.studentCards() {
+		revoked[card.Attributes[cutoverStudentID][""]] = card.Revoked
+	}
+	return revoked
+}
+
+// requireWalletStops starts a session and checks that the wallet stops it itself, because it
+// has no usable card for the request. The server gets no proof.
+func (s *cutoverSetup) requireWalletStops(t *testing.T, request irma.SessionRequest) {
+	result := doSession(t, request, s.client, s.server, nil, nil, nil, nil, optionIgnoreError)
+	require.NotNil(t, result.clientResult)
+	var sessionErr *irma.SessionError
+	require.ErrorAs(t, result.clientResult.Err, &sessionErr)
+	require.Equal(t, irma.ErrorType("UnsatisfiableRequest"), sessionErr.ErrorType)
+	require.Empty(t, result.ProofStatus)
+	require.Empty(t, result.Disclosed)
 }
 
 // discloseStudentID does a disclosure session for the student card that has the given student

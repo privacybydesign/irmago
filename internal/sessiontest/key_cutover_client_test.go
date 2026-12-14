@@ -1,6 +1,7 @@
 package sessiontest
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -112,6 +113,63 @@ func credentialsByStudentID(t *testing.T, c *client.Client) map[string]*clientmo
 // requireStudentCardOptions starts a disclosure session for the student ID, checks which
 // student cards the wallet offers and whether each is marked as revoked,
 // and then denies the session.
+// The app gets the scheme configuration of the wallet as JSON. That must keep working now that
+// the wallet listens for scheme updates.
+func TestWalletConfigurationEncodesAsJSON(t *testing.T) {
+	c, _ := createClientWithoutKeyshareEnrollment(t, nil)
+	defer c.Close()
+
+	conf := c.GetIrmaConfiguration()
+	require.NotEmpty(t, conf.UpdateListeners)
+	_, err := json.Marshal(*conf)
+	require.NoError(t, err)
+}
+
+// The same, in two scheme updates, as the app sees it. The issuer first only adds a new key and
+// issues a card with it. Only after that it withdraws the old keys. The wallet then shows the
+// old card as revoked, and not the card that was issued in between.
+func TestIssuerKeyCutoverInTwoStepsShownAsRevoked(t *testing.T) {
+	testdata := test.FindTestdataFolder(t)
+	conf := IrmaServerConfiguration()
+	conf.SchemesPath, conf.IssuerPrivateKeysPath = copyServerSchemesAndKeys(t, testdata)
+	irmaServer := StartIrmaServer(t, conf)
+	defer irmaServer.Stop()
+
+	c, handler := createClientWithoutKeyshareEnrollment(t, nil)
+	defer c.Close()
+
+	// A card under an old key.
+	oldCard := getIssuanceRequest(false)
+	oldCard.Credentials[0].Attributes["studentID"] = "s0000001"
+	issueOverClient(t, irmaServer, c, handler, 1, oldCard)
+
+	// Step one: the scheme gets a new key. Nothing is withdrawn.
+	scheme := publishScheme(t, testdata, "irma-demo")
+	newPrivateKey := scheme.addKey(t, "RU", cutoverNewCounter)
+	scheme.sign(t)
+	scheme.updateTo(t, c.GetIrmaConfiguration(), irmaServer.conf.IrmaConfiguration)
+	require.NoError(t, os.WriteFile(filepath.Join(conf.IssuerPrivateKeysPath, "irma-demo.RU.3.xml"), newPrivateKey, 0600))
+
+	// In between, the server issues a card with the new key. Both cards are fine.
+	issueOverClient(t, irmaServer, c, handler, 2, getIssuanceRequest(false))
+	cards := credentialsByStudentID(t, c)
+	require.Len(t, cards, 2)
+	requireNotRevoked(t, cards["s0000001"])
+	requireNotRevoked(t, cards["s1234567"])
+	requireStudentCardOptions(t, irmaServer, c, handler, 3, map[string]bool{"s0000001": false, "s1234567": false})
+
+	// Step two: the old keys are withdrawn. Only the old card is shown as revoked.
+	scheme.expireKeys(t, "RU", 0, 1, 2)
+	scheme.sign(t)
+	scheme.updateTo(t, c.GetIrmaConfiguration(), irmaServer.conf.IrmaConfiguration)
+	requireCutOverKeys(t, c.GetIrmaConfiguration(), cutoverIssuerID, cutoverNewCounter)
+	cards = credentialsByStudentID(t, c)
+	require.Len(t, cards, 2)
+	require.True(t, cards["s0000001"].Revoked)
+	requireNotRevoked(t, cards["s1234567"])
+	requireStudentCardOptions(t, irmaServer, c, handler, 4, map[string]bool{"s0000001": true, "s1234567": false})
+}
+
 func requireStudentCardOptions(t *testing.T, irmaServer *IrmaServer, c *client.Client, handler *MockSessionHandler, sessionID int, expected map[string]bool) {
 	t.Helper()
 	c.NewSession(sessionID, startSameDeviceIrmaSessionAtServer(t, irmaServer, getDisclosureRequest(cutoverStudentID)))

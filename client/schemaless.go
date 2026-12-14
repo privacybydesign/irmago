@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/privacybydesign/irmago/common/clientmodels"
-	"github.com/privacybydesign/irmago/internal/common"
 	"github.com/privacybydesign/irmago/irma"
 	"github.com/privacybydesign/irmago/irma/irmaclient"
 )
@@ -376,7 +375,6 @@ func (client *Client) GetCredentials() ([]*clientmodels.Credential, []*clientmod
 	creds = filterOutKeyshareCredentials(client.irmaClient.Configuration, creds)
 
 	irmaCreds, problematic := credentialInfoListToSchemaless(client.irmaClient.Configuration, creds, client.locale())
-	client.markRefusedForIssuerKey(irmaCreds)
 
 	// Get EUDI credentials and convert to the same format, then combine with IRMA credentials.
 	oidCreds, err := client.listEudiCredentials()
@@ -396,7 +394,6 @@ func (client *Client) getCredentialsIncludingKeyshare() ([]*clientmodels.Credent
 	creds := client.getIrmaCredentialInfoList()
 
 	irmaCreds, _ := credentialInfoListToSchemaless(client.irmaClient.Configuration, creds, client.locale())
-	client.markRefusedForIssuerKey(irmaCreds)
 
 	oidCreds, err := client.listEudiCredentials()
 	if err != nil {
@@ -404,45 +401,6 @@ func (client *Client) getCredentialsIncludingKeyshare() ([]*clientmodels.Credent
 	}
 
 	return append(irmaCreds, oidCreds...), nil
-}
-
-// markRefusedForIssuerKey marks as revoked the credentials whose idemix instance verifiers
-// refuse because the issuer withdrew the key that signed it (see
-// irma.MetadataAttribute.SignedAfterKeyExpiry). An issuer does that by giving its old keys
-// expiry date -1 in a scheme update.
-//
-// The stored revocation flag is left alone: this is worked out from the scheme on every call,
-// so it follows scheme updates in both directions.
-func (client *Client) markRefusedForIssuerKey(creds []*clientmodels.Credential) {
-	// The credential list only has the hash of each idemix instance. The key counter and
-	// signing date are in the attribute list that has that hash.
-	refused := map[string]bool{}
-	checked := map[irma.CredentialTypeIdentifier]bool{}
-	for _, cred := range creds {
-		hash, ok := cred.CredentialInstanceIds[clientmodels.Format_Idemix]
-		if !ok {
-			continue
-		}
-		credType := irma.NewCredentialTypeIdentifier(cred.CredentialId)
-		if !checked[credType] {
-			checked[credType] = true
-			for i := 0; ; i++ {
-				attrs := client.irmaClient.Attributes(credType, i)
-				if attrs == nil {
-					break
-				}
-				r, err := attrs.SignedAfterKeyExpiry()
-				if err != nil {
-					common.Logger.Warnf("could not check the key of credential %s: %v", credType, err)
-					continue
-				}
-				refused[attrs.Hash()] = r
-			}
-		}
-		if refused[hash] {
-			cred.Revoked = true
-		}
-	}
 }
 
 // filterOutKeyshareCredentials removes credentials that are used for keyshare server enrollment.
