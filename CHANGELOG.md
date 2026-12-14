@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- The wallet shows an idemix credential as revoked when verifiers refuse it because of the key that signed it: the credential was signed after that key's expiry date. An issuer can stop all credentials under its old keys at once by giving those keys the expiry date -1 in a scheme update. The wallet works this out from the scheme each time, so a later scheme update that restores the keys also takes the mark away.
+- The wallet signals `CredentialsChanged` after every IRMA scheme update, so the app reads its credentials again and shows them as the updated scheme says.
 
 ## [1.7.1] - 2026-12-14
 ### Added
