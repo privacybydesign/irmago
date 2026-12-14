@@ -26,7 +26,7 @@ require (
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/mr-tron/base58 v1.3.0
 	github.com/piprate/json-gold v0.9.1
-	github.com/privacybydesign/gabi v0.0.0-20221212095008-68a086907750
+	github.com/privacybydesign/gabi v0.0.0-20261214083003-66bd2e1cab70
 	github.com/sietseringers/go-sse v0.0.0-20200801161811-e2cf2c63ca50
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/cast v1.10.0
@@ -107,5 +107,3 @@ require (
 	lukechampine.com/blake3 v1.4.1 // indirect
 	rsc.io/qr v0.2.0 // indirect
 )
-
-replace github.com/privacybydesign/gabi => github.com/privacybydesign/gabi-ghsa-9j2f-qcm7-fw2g v0.0.0-20261211202407-e4ae4b175426

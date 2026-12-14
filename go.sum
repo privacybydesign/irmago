@@ -180,8 +180,8 @@ github.com/pkg/diff v0.0.0-20210226163009-20ebb0f2a09e/go.mod h1:pJLUxLENpZxwdsK
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/pquerna/cachecontrol v0.2.0 h1:vBXSNuE5MYP9IJ5kjsdo8uq+w41jSPgvba2DEnkRx9k=
 github.com/pquerna/cachecontrol v0.2.0/go.mod h1:NrUG3Z7Rdu85UNR3vm7SOsl1nFIeSiQnrHV5K9mBcUI=
-github.com/privacybydesign/gabi-ghsa-9j2f-qcm7-fw2g v0.0.0-20261211202407-e4ae4b175426 h1:f2B1uiuPaoyFpC63aJHC8XzsI9jWHE3X2xLtU9u0nwA=
-github.com/privacybydesign/gabi-ghsa-9j2f-qcm7-fw2g v0.0.0-20261211202407-e4ae4b175426/go.mod h1:PFHj5uYgd7NW5o18K1TMuDGii6z1TKjOK1RY4/1c7v4=
+github.com/privacybydesign/gabi v0.0.0-20261214083003-66bd2e1cab70 h1:j0n1T+mxENCiPwa96NJ2p9Au1PlTIpja1gQdB9ag+Lk=
+github.com/privacybydesign/gabi v0.0.0-20261214083003-66bd2e1cab70/go.mod h1:PFHj5uYgd7NW5o18K1TMuDGii6z1TKjOK1RY4/1c7v4=
 github.com/robfig/cron/v3 v3.0.1 h1:WdRxkvbJztn8LMz/QEvLN5sBU+xKpSqwwUO1Pjr4qDs=
 github.com/robfig/cron/v3 v3.0.1/go.mod h1:eQICP3HwyT7UooqI/z+Ov+PtYAWygg1TEWWzGIFLtro=
 github.com/rogpeppe/go-internal v1.6.1/go.mod h1:xXDCJY+GAPziupqXw64V24skbSoqbTEfhy4qGm1nDQc=
