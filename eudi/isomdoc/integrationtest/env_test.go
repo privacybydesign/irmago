@@ -209,6 +209,49 @@ func (r *reader) request(t *testing.T, signed bool, docType, namespace string, e
 	return data
 }
 
+// requestSignedAll is a second-edition request as Multipaz sends one: version
+// 1.1, a deviceRequestInfo, no per-DocRequest readerAuth, and one readerAuthAll
+// over transcript.
+func (r *reader) requestSignedAll(t *testing.T, transcript mdoc.SessionTranscript, docType, namespace string, elements ...string) []byte {
+	t.Helper()
+
+	wanted := mdoc.DataElements{}
+	for _, element := range elements {
+		wanted[element] = false
+	}
+	docRequest, err := mdoc.NewDocRequest(mdoc.ItemsRequest{
+		DocType:    docType,
+		NameSpaces: map[string]mdoc.DataElements{namespace: wanted},
+	}, nil)
+	require.NoError(t, err)
+
+	info, err := cbor.Marshal(map[string]any{"useCases": []any{}})
+	require.NoError(t, err)
+	infoBytes, err := cbor.Marshal(cbor.Tag{Number: 24, Content: info})
+	require.NoError(t, err)
+
+	request := mdoc.DeviceRequest{
+		Version:           "1.1",
+		DocRequests:       []mdoc.DocRequest{docRequest},
+		DeviceRequestInfo: infoBytes,
+	}
+	signature, err := mdoc.SignReaderAuthAll(
+		r.leafKey, cose.AlgorithmES256,
+		[]*x509.Certificate{r.leafCert, r.rootCert},
+		transcript, request)
+	require.NoError(t, err)
+	request.ReaderAuthAll = []cbor.RawMessage{signature}
+
+	encoded, err := request.Encode()
+	require.NoError(t, err)
+	data, err := json.Marshal(map[string]string{
+		"deviceRequest":  base64.RawURLEncoding.EncodeToString(encoded),
+		"encryptionInfo": r.encryptionInfo,
+	})
+	require.NoError(t, err)
+	return data
+}
+
 // open is what the verifier does with the answer: unseal against its own
 // transcript and decode.
 func (r *reader) open(t *testing.T, sealed isomdoc.DCAPIEncryptedResponse) mdoc.DeviceResponse {
