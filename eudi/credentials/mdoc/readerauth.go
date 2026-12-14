@@ -100,16 +100,27 @@ func SignReaderAuth(
 	if err != nil {
 		return nil, err
 	}
+	return signReaderSignature(signer, algorithm, chain, payload, "readerAuth")
+}
 
+// signReaderSignature signs payload as detached content in an untagged
+// COSE_Sign1, the shape readerAuth and readerAuthAll share.
+func signReaderSignature(
+	signer crypto.Signer,
+	algorithm cose.Algorithm,
+	chain []*x509.Certificate,
+	payload []byte,
+	what string,
+) ([]byte, error) {
 	coseSigner, err := cose.NewSigner(algorithm, signer)
 	if err != nil {
-		return nil, fmt.Errorf("create readerAuth signer: %w", err)
+		return nil, fmt.Errorf("create %s signer: %w", what, err)
 	}
 
 	der := make([][]byte, len(chain))
 	for i, cert := range chain {
 		if cert == nil {
-			return nil, fmt.Errorf("readerAuth x5chain[%d] is nil", i)
+			return nil, fmt.Errorf("%s x5chain[%d] is nil", what, i)
 		}
 		der[i] = cert.Raw
 	}
@@ -121,7 +132,7 @@ func SignReaderAuth(
 
 	// nil external_aad becomes the zero-length byte string 9.1.4.4 requires.
 	if err := msg.Sign(rand.Reader, nil, coseSigner); err != nil {
-		return nil, fmt.Errorf("sign readerAuth: %w", err)
+		return nil, fmt.Errorf("sign %s: %w", what, err)
 	}
 
 	// Detach: 9.1.4.4 requires a null payload on the wire.
@@ -170,16 +181,28 @@ func (v *Verifier) VerifyReaderAuth(docRequest DocRequest, transcript SessionTra
 		return nil, ErrNoReaderAuth
 	}
 
-	msg, err := utils.DecodeSign1(docRequest.ReaderAuth)
+	// Rebuilt from our own session transcript, so a signature from another session
+	// (a replay) fails here.
+	payload, err := readerAuthenticationBytes(transcript, docRequest.ItemsRequest)
 	if err != nil {
-		return nil, fmt.Errorf("decode readerAuth as COSE_Sign1: %w", err)
+		return nil, err
+	}
+	return v.verifyReaderSignature(docRequest.ReaderAuth, payload, "readerAuth")
+}
+
+// verifyReaderSignature checks a detached reader signature over payload: the
+// chain against the trust anchors, revocation, and the signature itself.
+func (v *Verifier) verifyReaderSignature(signature cbor.RawMessage, payload []byte, what string) (*ReaderAuthResult, error) {
+	msg, err := utils.DecodeSign1(signature)
+	if err != nil {
+		return nil, fmt.Errorf("decode %s as COSE_Sign1: %w", what, err)
 	}
 
 	// Refuse a transmitted payload: the signed bytes are rebuilt from our own
 	// transcript, so the reader must not choose what is checked.
 	if len(msg.Payload) != 0 {
 		return nil, fmt.Errorf(
-			"readerAuth carries a payload: 9.1.4.4 requires a null payload with ReaderAuthenticationBytes as detached content")
+			"%s carries a payload: 9.1.4.4 requires a null payload with the signed content detached", what)
 	}
 
 	certs, err := utils.UnprotectedX5Chain(msg)
@@ -208,8 +231,8 @@ func (v *Verifier) VerifyReaderAuth(docRequest DocRequest, transcript SessionTra
 	})
 	if err != nil {
 		return nil, fmt.Errorf(
-			"readerAuth chain verification failed: %v (reader subject %q, serial %X, issued by %q, x5chain length %d)",
-			err, readerCert.Subject.String(), readerCert.SerialNumber, readerCert.Issuer.String(), len(certs))
+			"%s chain verification failed: %v (reader subject %q, serial %X, issued by %q, x5chain length %d)",
+			what, err, readerCert.Subject.String(), readerCert.SerialNumber, readerCert.Issuer.String(), len(certs))
 	}
 
 	// 9.3.3: a revoked reader certificate still verifies on dates and signatures.
@@ -218,22 +241,16 @@ func (v *Verifier) VerifyReaderAuth(docRequest DocRequest, transcript SessionTra
 		return nil, err
 	}
 
-	// Rebuilt from our own session transcript, so a signature from another session
-	// (a replay) fails here.
-	payload, err := readerAuthenticationBytes(transcript, docRequest.ItemsRequest)
-	if err != nil {
-		return nil, err
-	}
 	msg.Payload = payload
 
-	coseVerifier, err := utils.VerifierFor(msg, readerCert.PublicKey, "readerAuth")
+	coseVerifier, err := utils.VerifierFor(msg, readerCert.PublicKey, what)
 	if err != nil {
 		return nil, err
 	}
 	if err := msg.Verify(nil, coseVerifier); err != nil {
 		return nil, fmt.Errorf(
-			"readerAuth signature does not authenticate this request in this session: %v (reader subject %q)",
-			err, readerCert.Subject.String())
+			"%s signature does not authenticate this request in this session: %v (reader subject %q)",
+			what, err, readerCert.Subject.String())
 	}
 
 	return &ReaderAuthResult{
@@ -291,4 +308,92 @@ func ReleasableWithoutReaderAuth(items ItemsRequest) (releasable map[string]Data
 		slices.Sort(withheld[namespace])
 	}
 	return releasable, withheld
+}
+
+// ReaderAuthenticationAll is what a second-edition reader signs once for a whole
+// version 1.1 DeviceRequest (readerAuthAll): every ItemsRequestBytes in request
+// order and the DeviceRequestInfoBytes, or null without one. Multipaz signs its
+// 1.1 requests this way only, without a per-DocRequest readerAuth.
+type ReaderAuthenticationAll struct {
+	_                 struct{} `cbor:",toarray"`
+	Context           string
+	SessionTranscript SessionTranscript
+	ItemsRequests     []cbor.RawMessage
+	DeviceRequestInfo any
+}
+
+func readerAuthenticationAllBytes(transcript SessionTranscript, request DeviceRequest) ([]byte, error) {
+	items := make([]cbor.RawMessage, len(request.DocRequests))
+	for i, docRequest := range request.DocRequests {
+		if err := validateTag24Slot("ItemsRequestBytes", docRequest.ItemsRequest); err != nil {
+			return nil, fmt.Errorf("docRequest %d: %w", i, err)
+		}
+		items[i] = docRequest.ItemsRequest
+	}
+	var info any
+	if len(request.DeviceRequestInfo) > 0 {
+		if err := validateTag24Slot("DeviceRequestInfoBytes", request.DeviceRequestInfo); err != nil {
+			return nil, err
+		}
+		info = request.DeviceRequestInfo
+	}
+	payload, err := tag24Wrap(ReaderAuthenticationAll{
+		Context:           "ReaderAuthenticationAll",
+		SessionTranscript: transcript,
+		ItemsRequests:     items,
+		DeviceRequestInfo: info,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("wrap readerAuthenticationAll: %w", err)
+	}
+	return payload, nil
+}
+
+// SignReaderAuthAll produces one readerAuthAll signature over request. Only the
+// reader side and tests use it.
+func SignReaderAuthAll(
+	signer crypto.Signer,
+	algorithm cose.Algorithm,
+	chain []*x509.Certificate,
+	transcript SessionTranscript,
+	request DeviceRequest,
+) ([]byte, error) {
+	if signer == nil {
+		return nil, fmt.Errorf("no signer for readerAuthAll")
+	}
+	if len(chain) == 0 {
+		return nil, fmt.Errorf("readerAuthAll needs at least one certificate in x5chain")
+	}
+	if !slices.Contains(utils.SignatureAlgorithms, algorithm) {
+		return nil, fmt.Errorf("readerAuthAll cannot be signed with %v", algorithm)
+	}
+	payload, err := readerAuthenticationAllBytes(transcript, request)
+	if err != nil {
+		return nil, err
+	}
+	return signReaderSignature(signer, algorithm, chain, payload, "readerAuthAll")
+}
+
+// VerifyReaderAuthAll verifies the request-wide readerAuthAll signatures, the
+// same way VerifyReaderAuth verifies one DocRequest. Every signature must hold;
+// the reader is the first one's. None returns ErrNoReaderAuth.
+func (v *Verifier) VerifyReaderAuthAll(request DeviceRequest, transcript SessionTranscript) (*ReaderAuthResult, error) {
+	if len(request.ReaderAuthAll) == 0 {
+		return nil, ErrNoReaderAuth
+	}
+	payload, err := readerAuthenticationAllBytes(transcript, request)
+	if err != nil {
+		return nil, err
+	}
+	var reader *ReaderAuthResult
+	for i, signature := range request.ReaderAuthAll {
+		result, err := v.verifyReaderSignature(signature, payload, fmt.Sprintf("readerAuthAll[%d]", i))
+		if err != nil {
+			return nil, err
+		}
+		if reader == nil {
+			reader = result
+		}
+	}
+	return reader, nil
 }

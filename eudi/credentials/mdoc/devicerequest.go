@@ -53,6 +53,11 @@ const DeviceRequestVersion = "1.0"
 type DeviceRequest struct {
 	Version     string       `cbor:"version"`
 	DocRequests []DocRequest `cbor:"docRequests"`
+
+	// The second edition's request-wide fields (version 1.1). DeviceRequestInfo
+	// stays the received tag-24 bytes, because readerAuthAll signs them.
+	DeviceRequestInfo cbor.RawMessage   `cbor:"deviceRequestInfo,omitempty"`
+	ReaderAuthAll     []cbor.RawMessage `cbor:"readerAuthAll,omitempty"`
 }
 
 // DocRequest asks for one document.

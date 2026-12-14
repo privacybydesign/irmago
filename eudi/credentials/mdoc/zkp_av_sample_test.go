@@ -192,12 +192,10 @@ func TestAVSampleZkDocumentShape(t *testing.T) {
 	require.True(t, ok, "timestamp decoded as %T, so it is not a tdate", data["timestamp"])
 	require.Equal(t, "2026-02-05T08:44:59Z", timestamp.UTC().Format(time.RFC3339))
 
-	// deviceSigned is present and empty, as in the capture — an absent key and
-	// an empty map are different things on the wire.
-	require.Contains(t, data, "deviceSigned")
-	deviceSigned, ok := data["deviceSigned"].(map[any]any)
-	require.True(t, ok, "deviceSigned decoded as %T", data["deviceSigned"])
-	require.Empty(t, deviceSigned)
+	// The capture had deviceSigned present and empty, but Multipaz refuses an
+	// empty map ("must be omitted when empty") and omits it itself, and a
+	// missing key reads as empty everywhere, so an empty one is left out.
+	require.NotContains(t, data, "deviceSigned")
 
 	issuerSigned, ok := data["issuerSigned"].(map[any]any)
 	require.True(t, ok)

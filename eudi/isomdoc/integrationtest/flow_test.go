@@ -66,6 +66,39 @@ func TestReaderReceivesASignedDocument(t *testing.T) {
 	require.Equal(t, map[string]any{"age_over_18": true}, results[0].Attributes)
 }
 
+// TestReaderAuthAllAuthenticatesTheReader: a reader that signs the whole request
+// once (readerAuthAll, as Multipaz does for every version 1.1 request) is as
+// authenticated as one that signs each DocRequest.
+func TestReaderAuthAllAuthenticatesTheReader(t *testing.T) {
+	env := newEnv(t, 1)
+
+	sealed, err := env.respond(t, env.reader.requestSignedAll(t, env.reader.transcript(t), avDocType, avNameSpace, "age_over_18"))
+	require.NoError(t, err)
+
+	require.True(t, env.consent.called, "the user must have been asked")
+	require.True(t, env.consent.seen.Documents[0].Authenticated(), "readerAuthAll was signed by the trusted reader")
+	require.Equal(t, "Test mdoc Reader", env.consent.seen.Documents[0].Reader.CommonName())
+
+	response := env.reader.open(t, sealed)
+	require.Len(t, response.Documents, 1)
+	disclosed, err := response.Documents[0].DisclosedElements()
+	require.NoError(t, err)
+	require.Equal(t, []string{"age_over_18"}, disclosed[avNameSpace])
+}
+
+// TestBadReaderAuthAllFailsTheSession: a readerAuthAll that does not verify is
+// someone's signature that does not stand up, so the session fails, as for a bad
+// readerAuth, rather than falling back to an unauthenticated reader.
+func TestBadReaderAuthAllFailsTheSession(t *testing.T) {
+	env := newEnv(t, 1)
+	otherSession, err := mdoc.NewDCAPISessionTranscript(env.reader.encryptionInfo, "https://other.example")
+	require.NoError(t, err)
+
+	_, err = env.respond(t, env.reader.requestSignedAll(t, otherSession, avDocType, avNameSpace, "age_over_18"))
+	require.ErrorContains(t, err, "readerAuthAll")
+	require.False(t, env.consent.called, "nobody may be asked on behalf of a reader that failed authentication")
+}
+
 // ============================================================
 // 2. PARTIAL SATISFACTION — ISO/IEC 18013-5 8.3.2.1.2.1
 // ============================================================

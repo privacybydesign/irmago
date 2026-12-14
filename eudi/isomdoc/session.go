@@ -379,6 +379,22 @@ func recipientKeyFrom(encoded string) (*ecdsa.PublicKey, error) {
 func (s *Responder) evaluate(request mdoc.DeviceRequest, transcript mdoc.SessionTranscript, origin string) ([]RequestedDocument, error) {
 	documents := make([]RequestedDocument, 0, len(request.DocRequests))
 
+	// A version 1.1 reader may sign the whole request once instead of each
+	// DocRequest; it then stands for every DocRequest without a readerAuth.
+	var readerAll *mdoc.ReaderAuthResult
+	if s.Verifier != nil {
+		result, err := s.Verifier.VerifyReaderAuthAll(request, transcript)
+		switch {
+		case err == nil:
+			readerAll = result
+		case errors.Is(err, mdoc.ErrNoReaderAuth):
+		default:
+			return nil, fmt.Errorf(
+				"reader authentication (readerAuthAll) failed: %w (this wallet built the session transcript for origin %q; a reader that signed for a different one fails here)",
+				err, origin)
+		}
+	}
+
 	for i, docRequest := range request.DocRequests {
 		items, err := docRequest.Items()
 		if err != nil {
@@ -398,6 +414,7 @@ func (s *Responder) evaluate(request mdoc.DeviceRequest, transcript mdoc.Session
 				reader = result
 			case errors.Is(err, mdoc.ErrNoReaderAuth):
 				// Absent, not invalid. 7.2.1 decides what that is worth below.
+				reader = readerAll
 			default:
 				// Present and bad. This is not the same as absent: someone signed
 				// this request and the signature does not stand up, so serving even
