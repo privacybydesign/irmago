@@ -439,7 +439,8 @@ type zkDocumentDataWire struct {
 	DocType      string                        `cbor:"docType"`
 	Timestamp    time.Time                     `cbor:"timestamp"`
 	IssuerSigned map[string][]zkSignedItemWire `cbor:"issuerSigned"`
-	DeviceSigned map[string][]zkSignedItemWire `cbor:"deviceSigned"`
+	// Omitted when empty: Multipaz refuses an empty map, and absent reads as empty.
+	DeviceSigned map[string][]zkSignedItemWire `cbor:"deviceSigned,omitempty"`
 	MsoX5Chain   cbor.RawMessage               `cbor:"msoX5chain,omitempty"`
 }
 
@@ -449,8 +450,8 @@ type zkDocumentWire struct {
 }
 
 func signedItemsToWire(namespaces map[string][]ZkSignedItem) map[string][]zkSignedItemWire {
-	// Never nil: 10.2.7 has both maps present, and an omitted one decodes
-	// elsewhere as a missing key rather than an empty namespace set.
+	// Never nil, so issuerSigned is always present; an empty deviceSigned is
+	// dropped by its omitempty tag.
 	wire := make(map[string][]zkSignedItemWire, len(namespaces))
 	for namespace, items := range namespaces {
 		encoded := make([]zkSignedItemWire, 0, len(items))
