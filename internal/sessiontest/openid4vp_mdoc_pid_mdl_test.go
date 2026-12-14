@@ -3,9 +3,7 @@ package sessiontest
 import (
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -116,6 +114,21 @@ func testPidAndMdlMdocIssuance(t *testing.T) {
 	require.Equal(t, avIssuerDisplayName, mdl.Issuer.Name)
 	require.Contains(t, mdl.CredentialInstanceIds, clientmodels.Format_MsoMdoc)
 	require.Greater(t, *mdl.BatchInstanceCountsRemaining[clientmodels.Format_MsoMdoc], uint(1))
+
+	// ISO/IEC 18013-5: they must name the country of the document signer certificate (C=NL).
+	for _, element := range []struct {
+		cred *clientmodels.Credential
+		path []any
+	}{
+		{pid, []any{pidMdocNamespace, "issuing_country"}},
+		{mdl, []any{mdlNamespace, "issuing_country"}},
+		{mdl, []any{mdlNamespace, "un_distinguishing_sign"}},
+	} {
+		attr := findAttr(element.cred.Attributes, element.path...)
+		require.NotNil(t, attr, "%v missing", element.path)
+		require.NotNil(t, attr.Value.String, "%v is not a string", element.path)
+		require.Equal(t, "NL", *attr.Value.String, "%v", element.path)
+	}
 
 	logs, err := c.LoadNewestLogs(100)
 	require.NoError(t, err)
@@ -816,27 +829,11 @@ func redeemMdocOfferViaPythonIssuer(
 ) clientmodels.SessionState {
 	t.Helper()
 
-	status, body := postAvMdocOfferRequest(
-		t,
-		map[string]any{
-			"credentials": []map[string]any{
-				{"credential_configuration_id": credentialConfigId, "data": data},
-			},
+	offerJSON, txCode := orderOfferViaPythonIssuer(t, map[string]any{
+		"credentials": []map[string]any{
+			{"credential_configuration_id": credentialConfigId, "data": data},
 		},
-	)
-	require.Equal(
-		t,
-		http.StatusOK,
-		status,
-		"the issuer should mint an offer for %s: %s",
-		credentialConfigId,
-		body,
-	)
-
-	var offerJSON map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &offerJSON))
-	txCode := extractTxCodeValue(t, offerJSON)
-	require.NotEmpty(t, txCode, "the offer must embed a tx_code")
+	})
 
 	startOpenID4VCISession(t, c, sessionId, offerUriFromJson(t, offerJSON))
 	session := awaitSessionState(t, sessionHandler)
