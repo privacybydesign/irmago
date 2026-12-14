@@ -127,7 +127,7 @@ func zzPocForgeDisclosure(
 	t *testing.T, cred *gabi.Credential, disclosed []int, forgeries map[int]*big.Int,
 ) *gabi.ProofD {
 	maxResponse := new(big.Int).Lsh(big.NewInt(1), cred.Pk.Params.LmCommit+1)
-	for attempt := 0; attempt < 64; attempt++ {
+	for range 64 {
 		proof, err := cred.CreateDisclosureProof(disclosed, nil, false, zzPocContext, zzPocNonce)
 		require.NoError(t, err)
 		withinBounds := true
