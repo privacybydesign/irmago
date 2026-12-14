@@ -113,11 +113,39 @@ func (pl ProofList) Expired(configuration *Configuration, t *time.Time, skipExpi
 		if err != nil {
 			return false, err
 		}
-		if metadata.SigningDate().Unix() > pk.ExpiryDate {
+		if signedAfterKeyExpiry(metadata.SigningDate(), pk) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// signedAfterKeyExpiry is the rule by which a credential is refused because of the key that
+// signed it: it was signed after the expiry date of that key.
+//
+// An issuer can use this to stop all credentials under a key at once, by giving the key the
+// expiry date -1. Signing dates are never below 0, so the rule then holds for every credential
+// under the key, whatever its metadata says. Do not treat a negative expiry date as invalid.
+func signedAfterKeyExpiry(signingDate time.Time, pk *gabikeys.PublicKey) bool {
+	return signingDate.Unix() > pk.ExpiryDate
+}
+
+// SignedAfterKeyExpiry tells whether verifiers refuse this credential because of the key that
+// signed it (see signedAfterKeyExpiry). It looks up the key in the configuration on each call,
+// so the answer follows scheme updates. It returns false if the configuration does not know
+// the credential type or the key.
+func (attr *MetadataAttribute) SignedAfterKeyExpiry() (bool, error) {
+	credType := attr.CredentialType()
+	if credType == nil {
+		return false, nil
+	}
+	// Do not use attr.PublicKey(): it keeps the key it found first, which may be from
+	// before a scheme update.
+	pk, err := attr.Conf.PublicKey(credType.IssuerIdentifier(), attr.KeyCounter())
+	if err != nil || pk == nil {
+		return false, err
+	}
+	return signedAfterKeyExpiry(attr.SigningDate(), pk), nil
 }
 
 func extractAttribute(pl gabi.ProofList, index *DisclosedAttributeIndex, notrevoked *time.Time, conf *Configuration) (*DisclosedAttribute, *string, error) {

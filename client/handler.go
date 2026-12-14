@@ -16,8 +16,8 @@ import (
 type ClientHandler interface {
 	// CredentialsChanged says the credentials the app is showing are out of
 	// date: an idemix credential was issued, a revocation status moved (idemix
-	// or SD-JWT VC, newly revoked or no longer suspended), or a logo finished
-	// downloading. Re-request them.
+	// or SD-JWT VC, newly revoked or no longer suspended), a logo finished
+	// downloading, or an IRMA scheme changed. Re-request them.
 	//
 	// Not everything that touches the credential list fires it: deleting a
 	// credential and an OpenID4VCI issuance are silent, because the app drives
@@ -83,6 +83,7 @@ func (h *irmaHandler) Revoked(cred *irma.CredentialIdentifier) {
 }
 
 // UpdateConfiguration reports a freshly downloaded scheme in irma_configuration
-// terms, which nothing app-facing consumes: the credentials that needed it
-// arrive through CredentialsChanged.
+// terms, which nothing app-facing consumes. The app hears about every scheme
+// change through CredentialsChanged, which client.New hooks up to the
+// configuration itself.
 func (h *irmaHandler) UpdateConfiguration(*irma.IrmaIdentifierSet) {}
