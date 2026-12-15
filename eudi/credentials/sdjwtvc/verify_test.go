@@ -142,6 +142,12 @@ func Test_HolderVerificationProcessor_BothX5cAndKidHeaders_SignedByKidKey_Fails(
 	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
 	_, err = NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
 	require.Error(t, err)
+
+	// Without an iss there is no SAN check, so only the signature check can refuse it.
+	forged.issuerUrl = nil
+	sdjwtvc = createTestSdJwtVc(t, forged)
+	_, err = NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.ErrorContains(t, err, "failed to parse JWT")
 }
 
 func Test_HolderVerificationProcessor_InvalidSdJwtVc_MissingTrailingTilde_Fails(t *testing.T) {

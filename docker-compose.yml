@@ -304,7 +304,7 @@ services:
       # The issuer loads that directory with os.listdir at start-up, so
       # replacing the one file is enough -- no image fork -- but the container
       # must be recreated for an edit to take effect:
-      #   docker compose up -d --force-recreate eudi_pid_issuer_py
+      #   docker compose up -d --force-recreate eudi_pid_issuer_py eudi_pid_issuer_py_frontend
       #
       # Keep the list short. The wallet's issuance offer screen enumerates every
       # advertised claim (convertClaimsToAttributes in eudi/openid4vci/client.go),
