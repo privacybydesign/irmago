@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - A session request with a `nextSession` can set `nextSession.timeout`: how many seconds the server waits for the `nextSession` URL to respond. Before, it always waited at most 4 seconds, which can be too short for a requestor that has to ask someone else what to issue next. The new `max_next_session_timeout` server option caps the timeout and defaults to 4 seconds, so nothing changes until a server raises it. A request asking for more than the cap is refused. A cap above 15 seconds is of no use, because the Yivi app gives up after 20.
 
+## [1.7.2] - 2026-12-14
+### Added
+- The wallet treats an idemix credential as revoked when verifiers refuse it because of the key that signed it: the credential was signed after that key's expiry date. An issuer can stop all credentials under its old keys at once by giving those keys the expiry date -1 in a scheme update. The wallet shows such a credential as revoked and no longer uses it in sessions. It works this out from the scheme each time, so a later scheme update that restores the keys makes the credential usable again.
+- The wallet signals `CredentialsChanged` after every IRMA scheme update, so the app reads its credentials again and shows them as the updated scheme says.
+
+## [1.7.1] - 2026-12-14
+### Added
+- A credential type in an issuer scheme can have a card template: the file `card.svg` in its folder, next to `logo.png`. It is an SVG picture of the credential as a card, in which a wallet replaces `{{placeholder}}` texts by the credential's values, the same way as in the SVG templates of SD-JWT VC type metadata. `irma scheme sign` now puts that file in the index, so clients download it with a scheme update. Nothing reads it yet. No other SVG file is signed
+- `irma scheme verify` and `irma scheme sign` check the format of every card template, and fail on any problem; `sign` also does so with `--noverification`. A card template must be a well-formed SVG file of at most 256 KiB with `viewBox="0 0 358 226"`. It may use no typeface but Open Sans, in weights 300 to 800, and have no `<style>` element, which could set another one. Its placeholders may only be an attribute id of the credential type, `label.<attribute id>`, `credential.name` and `issuer.name`. `verify` also fails on a `card.svg` that is not in the index, which is what signing with an earlier version gives. Parsing a scheme does not run these checks, so clients and servers never refuse a scheme over a card template. Which other SVG elements a card template uses is not checked: the file reaches a wallet as it is signed, and what a wallet draws of it is up to the wallet. The checks are in the new `irma/cardtemplate` package
+
+### Security
+- Proof verification rejects malformed zero-knowledge proofs ([GHSA-g6vh-wf6p-47xj](https://github.com/privacybydesign/irmago/security/advisories/GHSA-g6vh-wf6p-47xj)). A wallet could disclose attribute values, a credential type or an expiry date that its credential does not hold, and in an issuance session it could obtain a credential signed by the issuer with values of its own choosing. gabi is updated to a version that checks the attribute indices of disclosure proofs and issuance commitments ([GHSA-9j2f-qcm7-fw2g](https://github.com/privacybydesign/gabi/security/advisories/GHSA-9j2f-qcm7-fw2g)), the server checks that each issuance commitment contributes only to the random blind attributes of its credential type, and disclosure proofs must disclose the metadata attribute
+- Go is updated to 1.27.5 (`go.mod` and the Docker images), which fixes [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037), [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039), [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049), [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) in `net/http`, `net/http/httputil`, `mime/multipart` and `encoding/json`
+
 ## [1.7.0] - 2026-12-02
 ### Added
 - `Credential` and `SelectableCredentialInstance` in `clientmodels` tell the app whether the scheme still issues the credential type: `deprecated` is true when the type or its issuer has a `DeprecatedSince` that has passed. The Yivi app can then say that such a credential cannot be renewed, without reading the scheme itself. `Configuration.CredentialTypeDeprecated` holds the rule, which IRMA disclosures already applied.
@@ -1014,7 +1028,9 @@ This release contains several large new features. In particular, the shoulder su
 - Combined issuance-disclosure requests with two schemes one of which has a keyshare server now work as expected
 - Various other bugfixes
 
-[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/privacybydesign/irmago/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/privacybydesign/irmago/compare/v1.7.1...v1.7.2
+[1.7.1]: https://github.com/privacybydesign/irmago/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/privacybydesign/irmago/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/privacybydesign/irmago/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/privacybydesign/irmago/compare/v1.5.0...v1.6.0
