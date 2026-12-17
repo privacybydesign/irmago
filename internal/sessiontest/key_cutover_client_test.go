@@ -176,16 +176,17 @@ func requireStudentCardOptions(t *testing.T, irmaServer *IrmaServer, c *client.C
 	session := awaitSessionState(t, handler)
 	requireSessionState(t, session, sessionID, clientmodels.Type_Disclosure, clientmodels.Status_RequestPermission)
 	require.NotNil(t, session.DisclosurePlan)
-	require.Len(t, session.DisclosurePlan.DisclosureChoicesOverview, 1)
+	require.Len(t, session.DisclosurePlan.Choices, 1)
 
 	offered := map[string]bool{}
-	for _, bundle := range session.DisclosurePlan.DisclosureChoicesOverview[0].OwnedOptions {
-		require.Len(t, bundle.Credentials, 1)
-		option := bundle.Credentials[0]
-		require.Equal(t, clientmodels.Format_Idemix, option.Format)
-		id := findAttr(option.Attributes, "studentID")
-		require.NotNil(t, id)
-		offered[*id.Value.String] = option.Revoked
+	for _, option := range session.DisclosurePlan.Choices[0].Options {
+		require.Len(t, option.Slots, 1)
+		for _, card := range option.Slots[0].Candidates {
+			require.Equal(t, clientmodels.Format_Idemix, card.Format)
+			id := findAttr(card.Attributes, "studentID")
+			require.NotNil(t, id)
+			offered[*id.Value.String] = card.Revoked
+		}
 	}
 	require.Equal(t, expected, offered)
 
