@@ -732,10 +732,36 @@ func nextSessionTimeout(session *sessionData) time.Duration {
 	return timeout
 }
 
-func nextSessionTimeoutMiddleware(next http.Handler) http.Handler {
+// nextSessionTimeoutMiddleware bounds /commitments and /proofs to the longest timeout a session
+// may ask for. It must wrap sessionMiddleware: a handler abandoned inside the session
+// transaction would keep changing the session while it is being committed.
+// The extra second leaves time to store the session after the session's own deadline.
+func (s *Server) nextSessionTimeoutMiddleware(next http.Handler) http.Handler {
+	timeout := time.Duration(s.conf.MaxNextSessionTimeout)*time.Second + time.Second
+	bounded := server.TimeoutHandler(next, timeout)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/commitments") || strings.HasSuffix(r.URL.Path, "/proofs") {
+			bounded.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// nextSessionDeadlineMiddleware gives the handler the session's own timeout as context deadline,
+// which the next session request honours. It ends at least a second before the hard bound of
+// nextSessionTimeoutMiddleware, however long the request took to arrive, to leave time to store
+// the session.
+func nextSessionDeadlineMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		session := r.Context().Value("session").(*sessionData)
-		server.TimeoutHandler(next, nextSessionTimeout(session)).ServeHTTP(w, r)
+		deadline := time.Now().Add(nextSessionTimeout(session))
+		if hard, ok := r.Context().Deadline(); ok && hard.Add(-time.Second).Before(deadline) {
+			deadline = hard.Add(-time.Second)
+		}
+		ctx, cancel := context.WithDeadline(r.Context(), deadline)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

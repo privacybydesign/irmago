@@ -1,7 +1,10 @@
 package irmaserver
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -64,6 +67,25 @@ func TestNextSessionTimeout(t *testing.T) {
 			require.Equal(t, tc.expected, nextSessionTimeout(&sessionData{Rrequest: req}))
 		})
 	}
+}
+
+// The session's deadline ends a second before the hard bound, even when the request arrived late.
+func TestNextSessionDeadlineLeavesTimeToStore(t *testing.T) {
+	req, err := server.ParseSessionRequest(`{"nextSession":{"url":"https://example.com","timeout":8},"request":{"@context":"https://irma.app/ld/request/disclosure/v2","disclose":[[["test.test.email.email"]]]}}`)
+	require.NoError(t, err)
+
+	hard := time.Now().Add(3 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), hard)
+	defer cancel()
+	ctx = context.WithValue(ctx, "session", &sessionData{Rrequest: req})
+
+	var deadline time.Time
+	handler := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { deadline, _ = r.Context().Deadline() })
+	nextSessionDeadlineMiddleware(handler).ServeHTTP(
+		httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodPost, "/proofs", nil).WithContext(ctx),
+	)
+	require.Equal(t, hard.Add(-time.Second), deadline)
 }
 
 // A timeout above the configured maximum is refused when the session is started, which is what

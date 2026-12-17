@@ -81,6 +81,7 @@ func configureIRMAServer() (*server.Configuration, error) {
 		Production:             viper.GetBool("production"),
 		MaxSessionLifetime:     viper.GetInt("max_session_lifetime"),
 		SessionResultLifetime:  viper.GetInt("session_result_lifetime"),
+		MaxNextSessionTimeout:  viper.GetInt("max_next_session_timeout"),
 		JwtIssuer:              viper.GetString("jwt_issuer"),
 		JwtPrivateKey:          viper.GetString("jwt_privkey"),
 		JwtPrivateKeyFile:      viper.GetString("jwt_privkey_file"),

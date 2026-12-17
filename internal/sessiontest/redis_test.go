@@ -136,6 +136,8 @@ func TestRedis(t *testing.T) {
 	t.Run("IssuedCredentialIsStored", apply(testIssuedCredentialIsStored, redisRequestorConfigDecorator(mr, cert, "", RequestorServerConfiguration)))
 
 	t.Run("ChainedSessions", apply(testNonRequestorChainedSessions, redisConfigDecorator(mr, cert, "", IrmaServerConfiguration)))
+	t.Run("SlowChainedSession", apply(testSlowChainedSession, redisRequestorConfigDecorator(mr, cert, "", RequestorServerAuthConfiguration)))
+	t.Run("TooSlowChainedSession", apply(testTooSlowChainedSession, redisRequestorConfigDecorator(mr, cert, "", RequestorServerAuthConfiguration)))
 	t.Run("UnknownRequestorToken", apply(testUnknownRequestorToken, redisConfigDecorator(mr, cert, "", IrmaServerConfiguration)))
 }
 

@@ -198,7 +198,7 @@ func (conf *Configuration) Check() error {
 	if conf.SessionResultLifetime == 0 {
 		conf.SessionResultLifetime = 5
 	}
-	if conf.MaxNextSessionTimeout == 0 {
+	if conf.MaxNextSessionTimeout < DefaultMaxNextSessionTimeout {
 		conf.MaxNextSessionTimeout = DefaultMaxNextSessionTimeout
 	}
 

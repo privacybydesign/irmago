@@ -140,13 +140,13 @@ func (s *Server) HandlerFunc() http.HandlerFunc {
 	r.Use(server.LogMiddleware("client", opts))
 
 	r.Use(server.SizeLimitMiddleware)
-	// /commitments and /proofs are excepted here and bounded by nextSessionTimeoutMiddleware
-	// instead, which can read the session's own timeout. They still get server.WriteTimeout
-	// when the session does not chain into another one.
+	// /commitments and /proofs may fetch the next session from the requestor, so they get
+	// nextSessionTimeoutMiddleware instead.
 	r.Use(server.TimeoutMiddleware(
 		[]string{"/statusevents", "/updateevents", "/commitments", "/proofs"},
 		server.WriteTimeout,
 	))
+	r.Use(s.nextSessionTimeoutMiddleware)
 
 	notfound := &irma.RemoteError{Status: 404, ErrorName: string(server.ErrorInvalidRequest.Type)}
 	notallowed := &irma.RemoteError{Status: 405, ErrorName: string(server.ErrorInvalidRequest.Type)}
@@ -173,8 +173,8 @@ func (s *Server) HandlerFunc() http.HandlerFunc {
 				r.Get("/request", s.handleSessionGetRequest)
 				// Finishing a chained session means fetching the next request from the
 				// requestor while the client waits, so these two need the session's timeout.
-				r.With(nextSessionTimeoutMiddleware).Post("/commitments", s.handleSessionCommitments)
-				r.With(nextSessionTimeoutMiddleware).Post("/proofs", s.handleSessionProofs)
+				r.With(nextSessionDeadlineMiddleware).Post("/commitments", s.handleSessionCommitments)
+				r.With(nextSessionDeadlineMiddleware).Post("/proofs", s.handleSessionProofs)
 			})
 		})
 	})

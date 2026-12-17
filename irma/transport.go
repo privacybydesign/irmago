@@ -239,7 +239,13 @@ func (transport *HTTPTransport) request(
 	return res, nil
 }
 
-func (transport *HTTPTransport) jsonRequest(url string, method string, result any, object any) error {
+func (transport *HTTPTransport) jsonRequest(
+	ctx context.Context,
+	url string,
+	method string,
+	result any,
+	object any,
+) error {
 	if method != http.MethodPost && method != http.MethodGet && method != http.MethodDelete {
 		panic("Unsupported HTTP method " + method)
 	}
@@ -274,7 +280,7 @@ func (transport *HTTPTransport) jsonRequest(url string, method string, result an
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), responseDeadline)
+	ctx, cancel := context.WithTimeout(ctx, responseDeadline)
 	defer cancel()
 
 	res, err := transport.request(ctx, url, method, reader, contenttype)
@@ -397,17 +403,22 @@ func (transport *HTTPTransport) GetBytes(url string) ([]byte, error) {
 
 // Post sends the object to the server and parses its response into result.
 func (transport *HTTPTransport) Post(url string, result any, object any) error {
-	return transport.jsonRequest(url, http.MethodPost, result, object)
+	return transport.PostWithContext(context.Background(), url, result, object)
+}
+
+// PostWithContext is Post, giving up when ctx is done.
+func (transport *HTTPTransport) PostWithContext(ctx context.Context, url string, result any, object any) error {
+	return transport.jsonRequest(ctx, url, http.MethodPost, result, object)
 }
 
 // Get performs a GET request and parses the server's response into result.
 func (transport *HTTPTransport) Get(url string, result any) error {
-	return transport.jsonRequest(url, http.MethodGet, result, nil)
+	return transport.jsonRequest(context.Background(), url, http.MethodGet, result, nil)
 }
 
 // Delete performs a DELETE.
 func (transport *HTTPTransport) Delete() error {
-	return transport.jsonRequest("", http.MethodDelete, nil, nil)
+	return transport.jsonRequest(context.Background(), "", http.MethodDelete, nil, nil)
 }
 
 // httpPublicSuffixList implements the PublicSuffixList interface for use in cookiejar.

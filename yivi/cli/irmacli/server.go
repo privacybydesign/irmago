@@ -120,6 +120,7 @@ func setFlags(cmd *cobra.Command, production bool) error {
 	flags.String("static-sessions", "", "preconfigured static sessions (in JSON)")
 	flags.Int("max-session-lifetime", 15, "maximum duration of a session once a client connects in minutes")
 	flags.Int("session-result-lifetime", 5, "determines how long a session result is preserved in minutes")
+	flags.Int("max-next-session-timeout", server.DefaultMaxNextSessionTimeout, "maximum nextSession.timeout in seconds that a session request may ask for")
 
 	flags.String("revocation-settings", "", "revocation settings (in JSON)")
 
