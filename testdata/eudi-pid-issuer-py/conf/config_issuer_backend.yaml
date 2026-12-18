@@ -31,7 +31,7 @@ test_features:
 # With revocation enabled the issuer asks take_url for a status list entry
 # while it signs each credential, and embeds whatever JSON comes back as the
 # credential's `status` (the MSO's for an mdoc, the SD-JWT's claims otherwise).
-# It skips the AV pseudo-country itself (app/formatter_func.py).
+# It skips the AV pseudo-country itself (app/services/formatters.py).
 #
 # take_url points at the tls_proxy, which forwards to a status list server
 # that the mdoc status list tests start inside the Go test process
@@ -146,7 +146,7 @@ countries:
     issuing_country: "NL"
     un_distinguishing_sign: "NL"
     supported_credential_ids:
-      # doctype eu.europa.ec.av.1. The issuer advertises every upstream
-      # configuration in its metadata regardless of this list; only what is
-      # listed here can actually be issued.
+      # doctype eu.europa.ec.av.1. What the issuer advertises comes from
+      # credentials_supported, not this list, and the pre-authorized flow
+      # also issues credentials not listed here (see the note at the top).
       - "eu.europa.ec.eudi.age_verification_mdoc"

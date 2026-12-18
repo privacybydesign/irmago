@@ -342,6 +342,13 @@ func New(
 	}
 
 	client.sessionManager.Client = client
+
+	// A scheme update can change what the app shows for credentials it already has: their
+	// names and logos, and whether the issuer withdrew the key that signed them. Added here,
+	// after the schemes were read at startup, so that only later changes reach the app.
+	irmaConf.UpdateListeners = append(irmaConf.UpdateListeners, func(*irma.Configuration) {
+		client.handler.CredentialsChanged()
+	})
 	client.imageBackfill = services.NewImageBackfiller(eudiStorage, common.HTTPClient, func(cached int) {
 		// Re-read the credentials the app has already rendered, but only when
 		// the sweep put new logos on disk — nothing new, nothing to redraw.

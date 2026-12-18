@@ -58,11 +58,10 @@ openssl x509 -req -in verifier.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
   -extfile <(printf "subjectAltName=%s\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n" "$SAN_VERIFIER")
 rm -f verifier.csr ca.srl
 
-# Note: no internal TLS cert/key for the AS — upstream server.py (idpy-oidc
-# 0.9.4) has the ssl_context wiring commented out, so the AS always serves
-# plain HTTP on :5000 regardless of webserver.server_cert/server_key. Setting
-# those config keys to null makes create_context return None and skip the
-# file load entirely. nginx reaches the AS over http:// upstream.
+# Note: no internal TLS cert/key for the AS — upstream server.py (v0.10.0)
+# has the ssl_context wiring commented out, so the AS always serves plain
+# HTTP on :5000, and authorization_config.yaml sets no webserver.server_cert
+# or server_key. nginx reaches the AS over http:// upstream.
 
 # RSA private key for the issuer's nonce-signing endpoint (config: keys.nonce_path).
 openssl genrsa -out nonce_rsa2048.pem 2048

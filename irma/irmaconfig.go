@@ -52,8 +52,10 @@ type Configuration struct {
 	// (i.e., invalid signature, parsing error), and the problem that occurred when parsing them
 	DisabledSchemeManagers map[SchemeManagerIdentifier]*SchemeManagerError
 
-	// Listeners for configuration changes from initialization and updating of the schemes
-	UpdateListeners []ConfigurationListener
+	// Listeners for configuration changes from initialization and updating of the schemes.
+	// Left out of JSON: functions cannot be encoded, so one listener would make encoding the
+	// whole configuration fail.
+	UpdateListeners []ConfigurationListener `json:"-"`
 
 	// Path to the irma_configuration folder that this instance represents
 	Path        string

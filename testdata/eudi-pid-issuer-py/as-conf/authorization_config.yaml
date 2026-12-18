@@ -33,7 +33,7 @@ rate_limiting:
   trusted_proxies: 1
   forwarders: []
 
-# Off: the wallet does no PAR, DPoP or wallet attestation.
+# Off: the wallet does no DPoP or wallet attestation, and these tests use the pre-authorized code flow, which has no PAR.
 require_pushed_authorization_requests: false
 require_dpop: false
 require_wallet_attestation: false
