@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/privacybydesign/irmago/eudi/credentials/mdoc/zk"
 	mathBig "math/big"
 	"net/http"
 	"net/http/httptest"
@@ -1329,6 +1330,10 @@ func createClientWithCustomIssuerTrustChain(
 }
 
 func instantiateClient(t *testing.T, issuerChain []byte, locale string) (*client.Client, *irmaclient.MockClientHandler, *MockSessionHandler) {
+	return instantiateClientWithProver(t, issuerChain, locale, nil)
+}
+
+func instantiateClientWithProver(t *testing.T, issuerChain []byte, locale string, zkProver zk.System) (*client.Client, *irmaclient.MockClientHandler, *MockSessionHandler) {
 	anchor := stagingIssuerAnchor
 	if issuerChain != nil {
 		anchor = trustAnchor{name: "integrationtest-chain.pem", pem: issuerChain}
@@ -1341,7 +1346,7 @@ func instantiateClient(t *testing.T, issuerChain []byte, locale string) (*client
 	sessionHandler := &MockSessionHandler{
 		SessionChan: make(chan clientmodels.SessionState, 10),
 	}
-	client, err := client.New(storagePath, irmaConfigurationPath, eudiAppDataPath, clientHandler, sessionHandler, test.NewSigner(t), testAESKey(), locale)
+	client, err := client.New(storagePath, irmaConfigurationPath, eudiAppDataPath, clientHandler, sessionHandler, test.NewSigner(t), testAESKey(), locale, zkProver)
 	require.NoError(t, err)
 
 	client.SetPreferences(clientsettings.Preferences{DeveloperMode: true})
