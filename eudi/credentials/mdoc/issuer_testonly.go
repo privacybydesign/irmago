@@ -50,7 +50,7 @@ const credentialValidityPeriod = 90 * 24 * time.Hour
 // the credential it is meant to protect, which matters most for the batches of
 // single-use credentials issued precisely so a holder cannot be followed between
 // relying parties. The EU reference issuer does the same; see is_batch_credential
-// in its formatter_func.py, which zeroes hour, minute and second.
+// in its app/services/formatters.py, which zeroes hour, minute and second.
 //
 // Truncating downwards rather than rounding keeps validFrom in the past, so a
 // credential is never briefly not-yet-valid against a verifier whose clock trails
