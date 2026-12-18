@@ -79,6 +79,12 @@ const (
 const (
 	ReadTimeout  = 2 * time.Second
 	WriteTimeout = 2 * ReadTimeout
+
+	// DefaultMaxNextSessionTimeout is the default for Configuration.MaxNextSessionTimeout, in
+	// seconds. It equals WriteTimeout, so servers that do not raise it behave as before. Raising
+	// it above 15 gains nothing: the IRMA app gives up on a request of its own after 20 seconds
+	// (responseDeadline in transport.go).
+	DefaultMaxNextSessionTimeout = int(WriteTimeout / time.Second)
 )
 
 var PostSizeLimit int64 = 10 << 20 // 10 MB
@@ -513,19 +519,25 @@ func TimeoutMiddleware(except []string, timeout time.Duration) func(http.Handler
 				}
 			}
 
-			// We set the timeout as deadline in the request's context such that the next handler
-			// can abort its actions and return an appropriate error response. If the next handler does
-			// not return a response within 200 milliseconds after the deadline expires, then we assume
-			// it froze and invoke the http.TimeoutHandler, which will send a 503 Service Unavailable.
-			nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				ctx, cancel := context.WithTimeout(r.Context(), timeout)
-				defer cancel()
-				next.ServeHTTP(w, r.WithContext(ctx))
-			})
-
-			http.TimeoutHandler(nextHandler, timeout+200*time.Millisecond, "").ServeHTTP(w, r)
+			TimeoutHandler(next, timeout).ServeHTTP(w, r)
 		})
 	}
+}
+
+// TimeoutHandler bounds next to the given timeout.
+//
+// We set the timeout as deadline in the request's context such that the next handler
+// can abort its actions and return an appropriate error response. If the next handler does
+// not return a response within 200 milliseconds after the deadline expires, then we assume
+// it froze and invoke the http.TimeoutHandler, which will send a 503 Service Unavailable.
+func TimeoutHandler(next http.Handler, timeout time.Duration) http.Handler {
+	withDeadline := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+
+	return http.TimeoutHandler(withDeadline, timeout+200*time.Millisecond, "")
 }
 
 // LogMiddleware is middleware for logging HTTP requests and responses.

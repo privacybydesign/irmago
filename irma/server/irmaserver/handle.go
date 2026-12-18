@@ -255,7 +255,10 @@ func (session *sessionData) handlePostCommitments(commitments *irma.IssueCommitm
 	}, nil
 }
 
-func (session *sessionData) nextSession(conf *server.Configuration) (irma.RequestorRequest, irma.AttributeConDisCon, error) {
+func (session *sessionData) nextSession(
+	ctx context.Context,
+	conf *server.Configuration,
+) (irma.RequestorRequest, irma.AttributeConDisCon, error) {
 	base := session.Rrequest.Base()
 	if base.NextSession == nil {
 		return nil, nil, nil
@@ -287,7 +290,7 @@ func (session *sessionData) nextSession(conf *server.Configuration) (irma.Reques
 	}
 
 	var reqbts json.RawMessage
-	err = irma.NewHTTPTransport("", false).Post(url, &reqbts, res)
+	err = irma.NewHTTPTransport("", false).PostWithContext(ctx, url, &reqbts, res)
 	if err != nil {
 		if sessErr, ok := err.(*irma.SessionError); ok && sessErr.RemoteStatus == http.StatusNoContent {
 			// 204 instead of a new sessionRequest means no next session is coming
@@ -317,8 +320,8 @@ func (session *sessionData) nextSession(conf *server.Configuration) (irma.Reques
 	return req, disclosed, nil
 }
 
-func (s *Server) startNext(session *sessionData, res *irma.ServerSessionResponse) error {
-	next, disclosed, err := session.nextSession(s.conf)
+func (s *Server) startNext(ctx context.Context, session *sessionData, res *irma.ServerSessionResponse) error {
+	next, disclosed, err := session.nextSession(ctx, s.conf)
 	if err != nil {
 		return err
 	}
@@ -365,7 +368,7 @@ func (s *Server) handleSessionCommitments(w http.ResponseWriter, r *http.Request
 		server.WriteResponse(w, nil, rerr)
 		return
 	}
-	if err = s.startNext(session, res); err != nil {
+	if err = s.startNext(r.Context(), session, res); err != nil {
 		server.WriteError(w, server.ErrorNextSession, err.Error())
 		return
 	}
@@ -405,7 +408,7 @@ func (s *Server) handleSessionProofs(w http.ResponseWriter, r *http.Request) {
 		server.WriteResponse(w, nil, rerr)
 		return
 	}
-	if err = s.startNext(session, res); err != nil {
+	if err = s.startNext(r.Context(), session, res); err != nil {
 		server.WriteError(w, server.ErrorNextSession, err.Error())
 		return
 	}

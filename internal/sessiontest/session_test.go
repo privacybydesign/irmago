@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +24,7 @@ import (
 	"github.com/privacybydesign/irmago/irma/irmaclient"
 	"github.com/privacybydesign/irmago/irma/server"
 	"github.com/privacybydesign/irmago/irma/server/irmaserver"
+	"github.com/privacybydesign/irmago/irma/server/requestorserver"
 	sseclient "github.com/sietseringers/go-sse"
 	"github.com/stretchr/testify/require"
 )
@@ -44,6 +46,8 @@ import (
 func TestRequestorServer(t *testing.T) {
 	t.Run("ChainedSessions", apply(testRequestorChainedSessions, RequestorServerAuthConfiguration))
 	t.Run("UnauthorizedChainedSession", apply(testUnauthorizedRequestorChainedSession, RequestorServerPermissionsConfiguration))
+	t.Run("SlowChainedSession", apply(testSlowChainedSession, RequestorServerAuthConfiguration))
+	t.Run("TooSlowChainedSession", apply(testTooSlowChainedSession, RequestorServerAuthConfiguration))
 	t.Run("DisclosureSession", apply(testDisclosureSession, RequestorServerConfiguration))
 	t.Run("NoAttributeDisclosureSession", apply(testNoAttributeDisclosureSession, RequestorServerConfiguration))
 	t.Run("EmptyDisclosure", apply(testEmptyDisclosure, RequestorServerConfiguration))
@@ -568,6 +572,41 @@ func testUnauthorizedRequestorChainedSession(t *testing.T, conf any, opts ...opt
 		irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard"),
 		append(opts, optionIgnoreError)...,
 	)
+}
+
+// The server waits for a slow next session URL when the request allows enough time.
+func testSlowChainedSession(t *testing.T, conf any, opts ...option) {
+	res := doSlowChainedSession(t, conf, 2*int(server.WriteTimeout/time.Second), opts...)
+	require.Nil(t, res.clientResult)
+	require.Equal(t, irma.ServerStatusDone, res.Status)
+}
+
+// The server stops waiting for a next session URL that is too slow, and returns an error.
+func testTooSlowChainedSession(t *testing.T, conf any, opts ...option) {
+	res := doSlowChainedSession(t, conf, 0, append(opts, optionIgnoreError)...)
+	require.NotNil(t, res.clientResult)
+	require.ErrorContains(t, res.clientResult.Err, "NEXT_SESSION")
+}
+
+// doSlowChainedSession runs a disclosure whose next session URL is slower than the default timeout.
+func doSlowChainedSession(t *testing.T, conf any, timeout int, opts ...option) *requestorSessionResult {
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(server.WriteTimeout + time.Second)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer next.Close()
+
+	rconf := conf.(func() *requestorserver.Configuration)()
+	// A cap equal to the timeout is the tightest setting a server allows
+	rconf.MaxNextSessionTimeout = timeout
+	requestorServer := StartRequestorServer(t, rconf)
+	defer requestorServer.Stop()
+
+	request := &irma.ServiceProviderRequest{
+		Request:     getDisclosureRequest(irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.studentID")),
+		NextSession: &irma.NextSessionData{URL: next.URL, Timeout: timeout},
+	}
+	return doSession(t, request, nil, nil, requestorServer, nil, nil, nil, opts...)
 }
 
 // Test to check whether session stores (like Redis) correctly handle non-existing sessions
