@@ -48,6 +48,17 @@ type ProofList gabi.ProofList
 
 var ErrMissingPublicKey = errors.New("Missing public key")
 
+// metadataAttribute returns the metadata attribute disclosed by the given disclosure proof.
+// Every disclosure proof is required to disclose the metadata attribute at index 1; proofs
+// that do not are malformed and rejected, as otherwise the missing metadata attribute would
+// panic the functions using it below.
+func metadataAttribute(proofd *gabi.ProofD, conf *Configuration) (*MetadataAttribute, error) {
+	if proofd.ADisclosed[1] == nil {
+		return nil, errors.New("Disclosure proof does not disclose its metadata attribute")
+	}
+	return MetadataFromInt(proofd.ADisclosed[1], conf), nil
+}
+
 // ExtractPublicKeys returns the public keys of each proof in the proofList, in the same order,
 // for later use in verification of the proofList. If one of the proofs is not a ProofD
 // an error is returned.
@@ -56,7 +67,10 @@ func (pl ProofList) ExtractPublicKeys(configuration *Configuration) ([]*gabikeys
 
 	for _, v := range pl {
 		if proof, ok := v.(*gabi.ProofD); ok {
-			metadata := MetadataFromInt(proof.ADisclosed[1], configuration) // index 1 is metadata attribute
+			metadata, err := metadataAttribute(proof, configuration) // index 1 is metadata attribute
+			if err != nil {
+				return nil, err
+			}
 			publicKey, err := metadata.PublicKey()
 			if err != nil {
 				return nil, err
@@ -85,7 +99,10 @@ func (pl ProofList) Expired(configuration *Configuration, t *time.Time, skipExpi
 			continue
 		}
 
-		metadata := MetadataFromInt(proofd.ADisclosed[1], configuration) // index 1 is metadata attribute
+		metadata, err := metadataAttribute(proofd, configuration) // index 1 is metadata attribute
+		if err != nil {
+			return false, err
+		}
 
 		skipCheck := slices.Contains(skipExpiryCheck, metadata.CredentialType().Identifier())
 		if !skipCheck && metadata.Expiry().Before(*t) {
@@ -96,11 +113,39 @@ func (pl ProofList) Expired(configuration *Configuration, t *time.Time, skipExpi
 		if err != nil {
 			return false, err
 		}
-		if metadata.SigningDate().Unix() > pk.ExpiryDate {
+		if signedAfterKeyExpiry(metadata.SigningDate(), pk) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// signedAfterKeyExpiry is the rule by which a credential is refused because of the key that
+// signed it: it was signed after the expiry date of that key.
+//
+// An issuer can use this to stop all credentials under a key at once, by giving the key the
+// expiry date -1. Signing dates are never below 0, so the rule then holds for every credential
+// under the key, whatever its metadata says. Do not treat a negative expiry date as invalid.
+func signedAfterKeyExpiry(signingDate time.Time, pk *gabikeys.PublicKey) bool {
+	return signingDate.Unix() > pk.ExpiryDate
+}
+
+// SignedAfterKeyExpiry tells whether verifiers refuse this credential because of the key that
+// signed it (see signedAfterKeyExpiry). It looks up the key in the configuration on each call,
+// so the answer follows scheme updates. It returns false if the configuration does not know
+// the credential type or the key.
+func (attr *MetadataAttribute) SignedAfterKeyExpiry() (bool, error) {
+	credType := attr.CredentialType()
+	if credType == nil {
+		return false, nil
+	}
+	// Do not use attr.PublicKey(): it keeps the key it found first, which may be from
+	// before a scheme update.
+	pk, err := attr.Conf.PublicKey(credType.IssuerIdentifier(), attr.KeyCounter())
+	if err != nil || pk == nil {
+		return false, err
+	}
+	return signedAfterKeyExpiry(attr.SigningDate(), pk), nil
 }
 
 func extractAttribute(pl gabi.ProofList, index *DisclosedAttributeIndex, notrevoked *time.Time, conf *Configuration) (*DisclosedAttribute, *string, error) {
@@ -114,7 +159,10 @@ func extractAttribute(pl gabi.ProofList, index *DisclosedAttributeIndex, notrevo
 		return nil, nil, errors.New("ProofList contained proof of invalid type")
 	}
 
-	metadata := MetadataFromInt(proofd.ADisclosed[1], conf) // index 1 is metadata attribute
+	metadata, err := metadataAttribute(proofd, conf) // index 1 is metadata attribute
+	if err != nil {
+		return nil, nil, err
+	}
 	attr, str, err := parseAttribute(index.AttributeIndex, metadata, proofd.ADisclosed[index.AttributeIndex])
 	if err != nil {
 		return nil, nil, err
@@ -161,7 +209,25 @@ func (pl ProofList) VerifyProofs(
 		}
 	}
 
-	if !gabi.ProofList(pl).Verify(publickeys, context, nonce, isSig, keyshareServers) {
+	// In issuance sessions, additionally require that the user responses of every ProofU
+	// commitment occur at exactly the random blind attribute indices of the credential
+	// being issued. A ProofU that passes Verify can still shift issuer-signed attribute
+	// values through user responses at other indices, yielding a genuinely signed
+	// credential with attacker-chosen attribute values and credential type
+	// (security review of 2026-12-11, finding B).
+	if issuanceRequest, ok := request.(*IssuanceRequest); ok {
+		blinds := make([][]int, 0, len(issuanceRequest.Credentials))
+		for _, cred := range issuanceRequest.Credentials {
+			credtype := configuration.CredentialTypes[cred.CredentialTypeID]
+			if credtype == nil {
+				return false, nil, errors.New("Received unknown credential type")
+			}
+			blinds = append(blinds, credtype.RandomBlindAttributeIndices())
+		}
+		if !gabi.ProofList(pl).VerifyWithBlinds(publickeys, context, nonce, isSig, keyshareServers, blinds) {
+			return false, nil, nil
+		}
+	} else if !gabi.ProofList(pl).Verify(publickeys, context, nonce, isSig, keyshareServers) {
 		return false, nil, nil
 	}
 
@@ -179,10 +245,20 @@ func (pl ProofList) VerifyProofs(
 		if !ok {
 			continue
 		}
-		typ := MetadataFromInt(proofd.ADisclosed[1], configuration).CredentialType()
+		metadata, err := metadataAttribute(proofd, configuration)
+		if err != nil {
+			return false, nil, err
+		}
+		typ := metadata.CredentialType()
 		if typ == nil {
 			return false, nil, errors.New("Received unknown credential type")
 		}
+		// The number of attributes in the proof is not compared with the attribute count of
+		// the credential type. The wallet and the verifier may use different versions of the
+		// scheme, so an honest proof may hold fewer or more attributes than the verifier's
+		// credential type. gabi already checks that each attribute index is either disclosed
+		// or hidden, never both, so a prover can only leave out or add attributes whose
+		// value is zero.
 		id := typ.Identifier()
 		if typ.IsSingleton {
 			if !singletons[id] { // Seen for the first time
