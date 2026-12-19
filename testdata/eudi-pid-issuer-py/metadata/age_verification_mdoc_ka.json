@@ -13,13 +13,17 @@
       "proof_types_supported": {
          "jwt": {
             "proof_signing_alg_values_supported": [
-               "ES256"
+               "ES256",
+               "ES384",
+               "ES512"
             ],
             "key_attestations_required": {}
          },
          "attestation": {
             "proof_signing_alg_values_supported": [
-               "ES256"
+               "ES256",
+               "ES384",
+               "ES512"
             ],
             "key_attestations_required": {}
          }
@@ -35,6 +39,18 @@
                }
             }
          ],
+         "credential_reuse_policy": {
+            "id": "arf_annex_ii",
+            "options": [
+               {
+                  "details": [
+                     "once_only"
+                  ],
+                  "batch_size": 60,
+                  "reissue_trigger_unused": 3
+               }
+            ]
+         },
          "claims": [
             {
                "path": [

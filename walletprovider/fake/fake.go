@@ -427,6 +427,9 @@ func (p *Provider) instanceAttestation(key *ecdsa.PublicKey) ([]byte, error) {
 		"cnf":         map[string]any{"jwk": providertest.JWK(key)},
 		"wallet_name": "Yivi",
 		"wallet_link": "https://yivi.app",
+		// The EUDI issuer's AS rejects a WIA without these two.
+		"wallet_version": "test",
+		"wallet_solution_certification_information": "none, test wallet provider",
 		"client_status": map[string]any{
 			"status": map[string]any{"status_list": map[string]any{
 				"idx": randomIndex(),

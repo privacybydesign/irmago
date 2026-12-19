@@ -78,8 +78,7 @@ func testAttestationCA(t *testing.T) *fake.AttestationCA {
 // transaction code, the PIN and the permission, and returns the final state.
 func issueAvMdocWithWalletProvider(t *testing.T, c *client.Client, sessionHandler *MockSessionHandler, configID string) clientmodels.SessionState {
 	t.Helper()
-	offerJSON := createAvMdocOfferJsonWithElementsViaPythonIssuer(t, configID, map[string]bool{avMandatoryElement: true})
-	txCode := extractTxCodeValue(t, offerJSON)
+	offerJSON, txCode := createAvMdocOfferJsonWithElementsViaPythonIssuer(t, configID, map[string]bool{avMandatoryElement: true})
 
 	startOpenID4VCISession(t, c, 1, offerUriFromJson(t, offerJSON))
 	session := awaitSessionState(t, sessionHandler)
@@ -431,16 +430,12 @@ func testWalletProviderMdocIssueAndDisclose(t *testing.T) {
 	c, provider, sessionHandler := createWalletProviderClient(t, readEudiPidIssuerPyCA(t), true)
 	defer c.Close()
 
-	// The Python issuer's offer carries a tx_code; the PIN follows the grant.
-	status, body := postAvMdocOfferRequest(t, map[string]any{
+	// The Python issuer returns a tx_code with the offer; the PIN follows the grant.
+	offerJSON, txCode := orderOfferViaPythonIssuer(t, map[string]any{
 		"credentials": []map[string]any{
 			{"credential_configuration_id": pidMdocConfigId, "data": pidMdocIssuanceData()},
 		},
 	})
-	require.Equal(t, 200, status, body)
-	var offerJSON map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &offerJSON))
-	txCode := extractTxCodeValue(t, offerJSON)
 
 	startOpenID4VCISession(t, c, 1, offerUriFromJson(t, offerJSON))
 	session := awaitSessionState(t, sessionHandler)
