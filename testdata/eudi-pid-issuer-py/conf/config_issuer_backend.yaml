@@ -62,6 +62,8 @@ frontend:
         - "eu.europa.ec.eudi.pid_mdoc"
         - "eu.europa.ec.eudi.mdl_mdoc"
         - "eu.europa.ec.eudi.age_verification_mdoc"
+        - "eu.europa.ec.eudi.age_verification_mdoc_ka"
+        - "eu.europa.ec.eudi.age_verification_mdoc_ka_jwt"
 
 authorization_server:
   base_url: "https://localhost:8443/eudi-pid-issuer-py/oidc"
@@ -110,6 +112,10 @@ credential_auth_methods:
   country_selection:
     - eu.europa.ec.eudi.pid_vc_sd_jwt
     - eu.europa.ec.eudi.age_verification_mdoc
+    # The same credential, requiring a key attestation (see
+    # metadata/age_verification_mdoc_ka*.json).
+    - eu.europa.ec.eudi.age_verification_mdoc_ka
+    - eu.europa.ec.eudi.age_verification_mdoc_ka_jwt
 
 countries:
   FC:
@@ -150,3 +156,5 @@ countries:
       # credentials_supported, not this list, and the pre-authorized flow
       # also issues credentials not listed here (see the note at the top).
       - "eu.europa.ec.eudi.age_verification_mdoc"
+      - "eu.europa.ec.eudi.age_verification_mdoc_ka"
+      - "eu.europa.ec.eudi.age_verification_mdoc_ka_jwt"
