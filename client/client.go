@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/go-co-op/gocron/v2"
@@ -57,6 +58,18 @@ type Client struct {
 	// cannot survive a session.
 	handler ClientHandler
 
+	// appHandler is the handler the app gave, without the reconcile pass that
+	// handler adds after CredentialsChanged. The pass itself signals through
+	// this one.
+	appHandler ClientHandler
+
+	// notificationsMutex lets one notification reconcile pass run at a time.
+	notificationsMutex sync.Mutex
+
+	// clock replaces time.Now for what depends on expiry dates; nil outside
+	// tests.
+	clock func() time.Time
+
 	// currentLocale is the locale used to resolve all app-facing text and
 	// logos. The app owns it: it supplies the initial value via New and
 	// updates it through SetLocale; irmago does not persist it.
@@ -85,6 +98,11 @@ func New(
 	if handler == nil {
 		return nil, fmt.Errorf("handler is required")
 	}
+	// From here on handler is the app's handler plus the notification pass
+	// after every CredentialsChanged; appHandler stays the app's own.
+	appHandler := handler
+	reconciling := &reconcilingHandler{ClientHandler: appHandler}
+	handler = reconciling
 	if err := common.AssertPathExists(storagePath); err != nil {
 		return nil, err
 	}
@@ -307,6 +325,7 @@ func New(
 		didValidator:      didValidator,
 		scheduler:         scheduler,
 		handler:           handler,
+		appHandler:        appHandler,
 		currentLocale:     currentLocale,
 		credentialFormats: credentialFormats,
 		revocationService: revocationService,
@@ -317,6 +336,7 @@ func New(
 	}
 
 	client.sessionManager.Client = client
+	reconciling.client.Store(client)
 
 	// A scheme update can change what the app shows for credentials it already has: their
 	// names and logos, and whether the issuer withdrew the key that signed them. Added here,
@@ -589,6 +609,10 @@ func (client *Client) RemoveCredentialsByHash(hashByFormat map[clientmodels.Cred
 		}
 	}
 
+	// The card is gone, and its notification goes with it. The app drives a
+	// deletion itself, so nothing else signals here.
+	client.reconcileNotifications(false)
+
 	// Create removal log for IRMA credentials.
 	if len(irmaRelevantCreds) > 0 {
 		return client.addIrmaRemovalLog(irmaRelevantCreds[0], irmaFormats)
@@ -725,7 +749,7 @@ func (client *Client) GetPreferences() clientsettings.Preferences {
 	return client.irmaClient.Preferences
 }
 
-func (client *Client) InitJobs(eudiCrlUpdateInterval, statusTokenListRefreshInterval time.Duration) {
+func (client *Client) InitJobs(eudiCrlUpdateInterval, statusTokenListRefreshInterval, notificationsInterval time.Duration) {
 	// Future TODO: add Context so we can check for cancellation of the job ?
 	_, err := client.scheduler.NewJob(
 		gocron.DurationJob(eudiCrlUpdateInterval),
@@ -755,6 +779,22 @@ func (client *Client) InitJobs(eudiCrlUpdateInterval, statusTokenListRefreshInte
 		)
 		if err != nil {
 			common.Logger.Warnf("failed to create new cron job for refreshing credential statuses: %v", err)
+		}
+	}
+
+	// Bring the notifications in step with the cards: once now, for what
+	// happened while the wallet was not running, and then on the interval, for
+	// a card that crosses an expiry line while the app stays open. The pass
+	// only reads local data. Skipped when the interval is non-positive. A
+	// failing pass reports through ClientHandler.ReportError.
+	if notificationsInterval > 0 {
+		_, err = client.scheduler.NewJob(
+			gocron.DurationJob(notificationsInterval),
+			gocron.NewTask(func() { _ = client.ReconcileNotifications() }),
+			gocron.WithStartAt(gocron.WithStartImmediately()),
+		)
+		if err != nil {
+			common.Logger.Warnf("failed to create new cron job for reconciling notifications: %v", err)
 		}
 	}
 }

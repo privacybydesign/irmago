@@ -59,6 +59,8 @@ func (h *MockClientHandler) CredentialsChanged() {
 	h.credentialsChanged.Add(1)
 }
 
+func (h *MockClientHandler) NotificationsChanged() {}
+
 func (h *MockClientHandler) CredentialsChangedCount() int {
 	return int(h.credentialsChanged.Load())
 }

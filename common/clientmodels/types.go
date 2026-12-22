@@ -310,6 +310,12 @@ type Credential struct {
 	Revoked bool `json:"revoked"`
 	// Whether or not revocation is supported for this credential.
 	RevocationSupported bool `json:"revocation_supported"`
+	// Whether this credential is past its expiry date, and whether it is not
+	// yet but will be within ExpiringSoonWindow. At most one of the two is
+	// true. Both are worked out against the clock when the credential is read
+	// for the app (see MarkExpiry), so they are as fresh as that read.
+	Expired     bool `json:"expired"`
+	ExpiresSoon bool `json:"expires_soon"`
 	// URL at which this credential can be issued (if any), resolved to the current locale.
 	// Nil when the credential type is Deprecated.
 	IssueURL *string `json:"issue_url"`

@@ -28,6 +28,13 @@ type ClientHandler interface {
 	// revocation status the wallet already recorded.
 	CredentialsChanged()
 
+	// NotificationsChanged says the notifications the app is showing are out
+	// of date: one came or went in a reconcile pass, or was marked read or
+	// dismissed. Re-request them with GetNotifications.
+	//
+	// Coalesced and fired only on a change, like CredentialsChanged.
+	NotificationsChanged()
+
 	// ReportError reports an error the wallet hit with no session to attach it to.
 	ReportError(err error)
 

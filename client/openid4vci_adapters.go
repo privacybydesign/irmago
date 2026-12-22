@@ -45,6 +45,11 @@ func (a *openid4vciSessionAdapter) Success(result string, issuedCredentials []*c
 		}
 	}
 
+	// A new card can replace one a notification was about, or be within its
+	// expiry window already. The app drives this issuance itself, so nothing
+	// else signals here.
+	a.session.client.reconcileNotifications(false)
+
 	a.session.State.Status = clientmodels.Status_Success
 	a.session.finish()
 }

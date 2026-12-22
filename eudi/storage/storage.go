@@ -112,6 +112,7 @@ func autoMigrateHolderModels(db *gorm.DB) error {
 		&models.EudiLogAttribute{},
 		&models.AppMigration{},
 		&models.StatusListCacheEntry{},
+		&models.Notification{},
 		// mso_mdoc has its own tables, sharing nothing with the SD-JWT VC ones
 		// above but the database file.
 		&models.MdocBatch{},
@@ -161,6 +162,10 @@ func (s *storage) RemoveAll() error {
 		// Device keys minted for an issuance that never completed are bound to no
 		// instance, so the cascade above does not reach them.
 		if err := session.Delete(&models.MdocDeviceKey{}).Error; err != nil {
+			return err
+		}
+		// Notifications are about the cards that were just removed.
+		if err := session.Delete(&models.Notification{}).Error; err != nil {
 			return err
 		}
 		return session.Delete(&models.EudiLogEntry{}).Error

@@ -342,10 +342,13 @@ func (client *Client) GetCredentials() ([]*clientmodels.Credential, []*clientmod
 	// Get EUDI credentials and convert to the same format, then combine with IRMA credentials.
 	oidCreds, err := client.listEudiCredentials()
 	if err != nil {
+		clientmodels.MarkExpiry(irmaCreds, client.now())
 		return irmaCreds, problematic, fmt.Errorf("failed to get OID4VCI credentials from storage: %v", err)
 	}
 
-	return append(irmaCreds, oidCreds...), problematic, nil
+	all := append(irmaCreds, oidCreds...)
+	clientmodels.MarkExpiry(all, client.now())
+	return all, problematic, nil
 }
 
 // getCredentialsIncludingKeyshare returns the same credentials as GetCredentials

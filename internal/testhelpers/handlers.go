@@ -21,7 +21,16 @@ type TestClientHandler struct {
 	Storage     string
 
 	// Atomic: written from whichever goroutine woke the UI, read from the test's.
-	credentialsChanged atomic.Int32
+	credentialsChanged   atomic.Int32
+	notificationsChanged atomic.Int32
+}
+
+func (i *TestClientHandler) NotificationsChanged() {
+	i.notificationsChanged.Add(1)
+}
+
+func (i *TestClientHandler) NotificationsChangedCount() int {
+	return int(i.notificationsChanged.Load())
 }
 
 func (i *TestClientHandler) UpdateConfiguration(new *irma.IrmaIdentifierSet) {}
