@@ -100,13 +100,14 @@ func (client *Client) SetAllowInsecureHttp(allow bool) {
 // server in both the authorize request (auth-code flow) and the token request
 // (both auth-code and pre-authorized-code flows). The mobile wallet derives it
 // from the host of the inbound universal link that started the session, so
-// staging-host offers result in staging-host callbacks.
-func (client *Client) NewSession(sessionId int, credentialOfferEndpointUrl string, redirectUri string, handler Handler) SessionDismisser {
-	client.handleSessionAsync(sessionId, credentialOfferEndpointUrl, redirectUri, handler)
+// staging-host offers result in staging-host callbacks. `knownTransactionCode`
+// is empty unless the app already has the offer's transaction code.
+func (client *Client) NewSession(sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) SessionDismisser {
+	client.handleSessionAsync(sessionId, credentialOfferEndpointUrl, redirectUri, knownTransactionCode, handler)
 	return client
 }
 
-func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointUrl string, redirectUri string, handler Handler) {
+func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) {
 	go func() {
 		// This goroutine is owned by irmago, so the app bridge's own recover
 		// does not cover it: an unrecovered panic here aborts the whole host
@@ -163,7 +164,7 @@ func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointU
 		client.downloadLogos(ctx, credentialOffer, credentialIssuerMetadata, locale)
 
 		// Everything looks in order; handle the session by starting the Authorization flow (e.g. show UI to user, obtain authorization, etc)
-		err = client.handleCredentialOffer(sessionId, credentialOffer, credentialIssuerMetadata, baseline, resolver, redirectUri, locale, handler)
+		err = client.handleCredentialOffer(sessionId, credentialOffer, credentialIssuerMetadata, baseline, resolver, redirectUri, knownTransactionCode, locale, handler)
 
 		if err != nil {
 			handleFailure(handler, "failed to handle credential offer: %v", err)
@@ -178,6 +179,7 @@ func (client *Client) handleCredentialOffer(
 	originalCredentialMetadata map[string]*metadata.CredentialMetadata,
 	vctResolver *typemetadata.Resolver,
 	redirectUri string,
+	knownTransactionCode string,
 	locale string,
 	handler Handler,
 ) error {
@@ -203,6 +205,7 @@ func (client *Client) handleCredentialOffer(
 		originalCredentialMetadata: originalCredentialMetadata,
 		locale:                     locale,
 		redirectUri:                redirectUri,
+		knownTransactionCode:       knownTransactionCode,
 	}
 	defer func() {
 		client.currentSession = nil

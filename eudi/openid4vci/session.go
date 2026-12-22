@@ -40,6 +40,10 @@ type session struct {
 	storage                  storage.Storage
 	holderVerifier           *sdjwtvc.HolderVerificationProcessor
 
+	// knownTransactionCode is tried first when the issuer asks for a transaction
+	// code; empty when the user has to enter it.
+	knownTransactionCode string
+
 	// formats is the per-format registry: parser, key binder and store per
 	// credential format, looked up by the credential configuration's format.
 	formats services.CredentialFormats

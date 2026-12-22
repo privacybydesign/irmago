@@ -420,16 +420,17 @@ func (h *PreAuthorizedCodeFlowHandler) HandleGrant(s *session) (AccessTokenRespo
 			request.RemainingAttempts = &remaining
 		}
 
-		s.handler.RequestPreAuthorizedCodeFlowPermission(
-			request,
-			s.requestorInfo,
-			TokenPermissionHandler(func(proceed bool, transactionCode *string) {
-				ch <- &preAuthPermissionResponse{
-					permissionGranted: proceed,
-					transactionCode:   transactionCode,
-				}
-			}),
-		)
+		callback := TokenPermissionHandler(func(proceed bool, transactionCode *string) {
+			ch <- &preAuthPermissionResponse{
+				permissionGranted: proceed,
+				transactionCode:   transactionCode,
+			}
+		})
+		if attempt == 0 && txCodeRequired && s.knownTransactionCode != "" {
+			callback(true, &s.knownTransactionCode)
+		} else {
+			s.handler.RequestPreAuthorizedCodeFlowPermission(request, s.requestorInfo, callback)
+		}
 
 		permission := <-ch
 		if !permission.permissionGranted {
