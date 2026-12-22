@@ -18,6 +18,7 @@ import (
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc"
 	"github.com/privacybydesign/irmago/eudi/credentials/vcdmsdjwt"
 	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
+	"github.com/privacybydesign/irmago/eudi/metadata"
 	"github.com/privacybydesign/irmago/eudi/sdjwt"
 	"github.com/privacybydesign/irmago/eudi/sdjwt/sdjwttest"
 	"github.com/privacybydesign/irmago/eudi/services"
@@ -651,6 +652,40 @@ func TestNewSessionAuthorizationCodeFlowAlwaysUsesPkceS256(t *testing.T) {
 				require.Contains(t, failure.WrappedError, tt.expectErr)
 			case <-time.After(30 * time.Second):
 				t.Fatal("session neither started the authorization code flow nor failed")
+			}
+		})
+	}
+}
+
+// An av-vci:// link is the EU age verification profile's, so it may only offer
+// proof of age.
+func TestAgeVerificationLinkOnlyOffersProofOfAge(t *testing.T) {
+	configurations := map[string]metadata.CredentialConfiguration{
+		"proof_of_age": {Format: metadata.CredentialFormatIdentifier_MsoMdoc, Doctype: "eu.europa.ec.av.1"},
+		"pid":          {Format: metadata.CredentialFormatIdentifier_MsoMdoc, Doctype: "eu.europa.ec.eudi.pid.1"},
+	}
+	for name, test := range map[string]struct {
+		link    string
+		offered []string
+		refused bool
+	}{
+		"age link with proof of age":         {"av-vci://?credential_offer=x", []string{"proof_of_age"}, false},
+		"age link with another credential":   {"av-vci://?credential_offer=x", []string{"pid"}, true},
+		"age link with proof of age and pid": {"av-vci://?credential_offer=x", []string{"proof_of_age", "pid"}, true},
+		"age link with an unknown id":        {"av-vci://?credential_offer=x", []string{"missing"}, true},
+		"upper case scheme":                  {"AV-VCI://?credential_offer=x", []string{"pid"}, true},
+		"ordinary link":                      {"openid-credential-offer://?credential_offer=x", []string{"pid"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := validateAgeVerificationOffer(
+				test.link,
+				&CredentialOffer{CredentialConfigurationIds: test.offered},
+				&metadata.CredentialIssuerMetadata{CredentialConfigurationsSupported: configurations},
+			)
+			if test.refused {
+				require.ErrorContains(t, err, "av-vci")
+			} else {
+				require.NoError(t, err)
 			}
 		})
 	}

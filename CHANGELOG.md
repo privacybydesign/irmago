@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- An app can pass the transaction code of an OpenID4VCI offer along when it starts the session, as `transaction_code` in the session request, when it already has it. The user is then only asked for a code when the issuer rejects that one.
+- The client opens `av-vci://` links, the EU age verification profile's scheme for a credential offer, and refuses one that offers anything but proof of age (`eu.europa.ec.av.1`).
 
 ## [1.7.2] - 2026-12-14
 ### Added

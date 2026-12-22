@@ -142,6 +142,11 @@ func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointU
 			return
 		}
 
+		if err := validateAgeVerificationOffer(credentialOfferEndpointUrl, credentialOffer, credentialIssuerMetadata); err != nil {
+			handleFailure(handler, "%v", err)
+			return
+		}
+
 		// SD-JWT VC type metadata is the spec-preferred source for credential
 		// display/claims (OID4VCI v1.0 § 12.2.4: format-specific mechanisms are
 		// "always preferred" over credential_metadata). Snapshot the VCI
@@ -245,6 +250,31 @@ func (client *Client) validateCredentialOfferEndpointAndObtainCredentialOfferPar
 	}
 
 	return credentialOffer, nil
+}
+
+const (
+	// ageVerificationScheme is the EU age verification profile's own scheme for a
+	// credential offer (Annex A).
+	ageVerificationScheme  = "av-vci"
+	ageVerificationDoctype = "eu.europa.ec.av.1"
+)
+
+// validateAgeVerificationOffer refuses an av-vci:// link that offers anything but
+// proof of age. Offers under any other scheme pass.
+func validateAgeVerificationOffer(offerUrl string, offer *CredentialOffer, issuerMetadata *metadata.CredentialIssuerMetadata) error {
+	parsedUrl, err := url.Parse(offerUrl)
+	if err != nil {
+		return fmt.Errorf("failed to parse credential offer link: %w", err)
+	}
+	if parsedUrl.Scheme != ageVerificationScheme {
+		return nil
+	}
+	for _, id := range offer.CredentialConfigurationIds {
+		if doctype := issuerMetadata.CredentialConfigurationsSupported[id].Doctype; doctype != ageVerificationDoctype {
+			return fmt.Errorf("an %s link may only offer %s, but %q has doctype %q", ageVerificationScheme, ageVerificationDoctype, id, doctype)
+		}
+	}
+	return nil
 }
 
 func (client *Client) ParseAndValidateCredentialOffer(credentialOfferJson string) (*CredentialOffer, error) {

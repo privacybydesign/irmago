@@ -13,6 +13,9 @@ import (
 // openid4vciSessionAdapter adapts the session struct to the openid4vci client's Handler interface.
 type openid4vciSessionAdapter struct {
 	session *session
+	// knownTransactionCode is tried first when the issuer asks for a transaction
+	// code; empty when the user has to enter it.
+	knownTransactionCode string
 }
 
 func (a *openid4vciSessionAdapter) Failure(err *clientmodels.SessionError) {
@@ -111,6 +114,11 @@ func (a *openid4vciSessionAdapter) RequestPreAuthorizedCodeFlowPermission(
 
 	// Quick fix for OID4VCI flow, to open the correct success-screen after issuance
 	a.session.State.ContinueOnSecondDevice = true
+
+	if a.knownTransactionCode != "" && request.TransactionCodeParameters != nil && request.RemainingAttempts == nil {
+		callback(true, &a.knownTransactionCode)
+		return
+	}
 
 	a.session.dispatchState()
 }

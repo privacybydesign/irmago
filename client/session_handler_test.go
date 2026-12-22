@@ -59,3 +59,46 @@ func TestFinish_DispatchesLaterDifferentState(t *testing.T) {
 		clientmodels.Status_Success,
 	}, spy.statuses)
 }
+
+// A code the app already has answers the issuer's request for it, so the user is
+// not asked. The state must still carry what that prompt normally fills in.
+func TestKnownTransactionCode_AnswersWithoutPrompt(t *testing.T) {
+	session, spy := newFinishTestSession()
+	adapter := &openid4vciSessionAdapter{session: session, knownTransactionCode: "123456"}
+
+	var got *string
+	adapter.RequestPreAuthorizedCodeFlowPermission(
+		&clientmodels.PreAuthorizedCodeFlowPermissionRequest{
+			TransactionCodeParameters: &clientmodels.PreAuthorizedCodeTransactionCodeParameters{InputMode: "numeric"},
+		},
+		&clientmodels.TrustedParty{Id: "issuer"},
+		func(proceed bool, code *string) {
+			require.True(t, proceed)
+			got = code
+		},
+	)
+
+	require.NotNil(t, got)
+	require.Equal(t, "123456", *got)
+	require.Empty(t, spy.statuses, "the user must not be asked")
+	require.Equal(t, clientmodels.Type_Issuance, session.State.Type)
+	require.Equal(t, "issuer", session.State.Requestor.Id)
+}
+
+// A known code is tried once: when the issuer rejects it, the user is asked.
+func TestKnownTransactionCode_PromptsAfterRejection(t *testing.T) {
+	session, spy := newFinishTestSession()
+	adapter := &openid4vciSessionAdapter{session: session, knownTransactionCode: "123456"}
+
+	remaining := 2
+	adapter.RequestPreAuthorizedCodeFlowPermission(
+		&clientmodels.PreAuthorizedCodeFlowPermissionRequest{
+			TransactionCodeParameters: &clientmodels.PreAuthorizedCodeTransactionCodeParameters{InputMode: "numeric"},
+			RemainingAttempts:         &remaining,
+		},
+		nil,
+		func(bool, *string) { t.Fatal("a rejected code must not be sent again") },
+	)
+
+	require.Equal(t, []clientmodels.SessionStatus{clientmodels.Status_RequestPreAuthorizedCode}, spy.statuses)
+}
