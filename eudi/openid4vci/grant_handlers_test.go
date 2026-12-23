@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 
+	"github.com/privacybydesign/irmago/common/clientmodels"
 	"github.com/privacybydesign/irmago/eudi/oauth2"
+	"github.com/stretchr/testify/require"
 )
 
 // mockRoundTripper implements http.RoundTripper for testing
@@ -297,6 +300,79 @@ func TestShouldRetryTxCode(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("shouldRetryTxCode(%v, %v) = %v, want %v", tc.err, tc.txCodeRequired, got, tc.want)
 			}
+		})
+	}
+}
+
+// txCodePromptHandler answers every transaction code prompt with code and records
+// the remaining attempts each prompt showed.
+type txCodePromptHandler struct {
+	*MockSessionHandler
+	code    string
+	prompts []*int
+}
+
+func (h *txCodePromptHandler) RequestPreAuthorizedCodeFlowPermission(
+	request *clientmodels.PreAuthorizedCodeFlowPermissionRequest,
+	_ *clientmodels.TrustedParty,
+	callback TokenPermissionHandler,
+) {
+	h.prompts = append(h.prompts, request.RemainingAttempts)
+	callback(true, &h.code)
+}
+
+// A known transaction code is used without asking the user, and the session fails
+// when the issuer rejects it. The user is only asked when there is no known code,
+// or when the issuer wants no code and only needs permission.
+func TestPreAuthorizedCodeGrant_KnownTransactionCode(t *testing.T) {
+	for name, test := range map[string]struct {
+		known   string
+		txCode  *TransactionCode
+		prompts []*int
+		sent    []string
+		fails   bool
+	}{
+		"accepted":         {"123456", &TransactionCode{}, nil, []string{"123456"}, false},
+		"rejected":         {"000000", &TransactionCode{}, nil, []string{"000000"}, true},
+		"not known":        {"", &TransactionCode{}, []*int{nil}, []string{"123456"}, false},
+		"no code required": {"123456", nil, []*int{nil}, []string{""}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				code := r.PostFormValue("tx_code")
+				sent = append(sent, code)
+				w.Header().Set("Content-Type", "application/json")
+				if test.txCode != nil && code != "123456" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"access_token":"token","token_type":"Bearer"}`))
+			}))
+			defer server.Close()
+
+			handler := &txCodePromptHandler{MockSessionHandler: newMockSessionHandler(t), code: "123456"}
+			s := &session{
+				httpClient:           server.Client(),
+				handler:              handler,
+				knownTransactionCode: test.known,
+				issuerSettings: openid4vciSessionIssuerSettings{
+					grantType:                   &PreAuthorizedCodeGrant{PreAuthorizedCode: "code", TxCode: test.txCode},
+					authorizationServerMetadata: &oauth2.AuthorizationServerMetadata{TokenEndpoint: server.URL},
+				},
+			}
+
+			response, err := (&PreAuthorizedCodeFlowHandler{}).HandleGrant(s)
+
+			if test.fails {
+				require.ErrorContains(t, err, "known transaction code")
+			} else {
+				require.NoError(t, err)
+				require.True(t, response.PermissionGranted())
+			}
+			require.Equal(t, test.sent, sent)
+			require.Equal(t, test.prompts, handler.prompts)
 		})
 	}
 }
