@@ -321,21 +321,21 @@ func (h *txCodePromptHandler) RequestPreAuthorizedCodeFlowPermission(
 	callback(true, &h.code)
 }
 
-// A known transaction code is tried once, without asking the user. The user is
-// asked when there is none, when the issuer rejects it, or when the issuer wants
-// no code and only needs permission.
+// A known transaction code is used without asking the user, and the session fails
+// when the issuer rejects it. The user is only asked when there is no known code,
+// or when the issuer wants no code and only needs permission.
 func TestPreAuthorizedCodeGrant_KnownTransactionCode(t *testing.T) {
-	twoLeft := 2
 	for name, test := range map[string]struct {
 		known   string
 		txCode  *TransactionCode
 		prompts []*int
 		sent    []string
+		fails   bool
 	}{
-		"accepted":         {"123456", &TransactionCode{}, nil, []string{"123456"}},
-		"rejected":         {"000000", &TransactionCode{}, []*int{&twoLeft}, []string{"000000", "123456"}},
-		"not known":        {"", &TransactionCode{}, []*int{nil}, []string{"123456"}},
-		"no code required": {"123456", nil, []*int{nil}, []string{""}},
+		"accepted":         {"123456", &TransactionCode{}, nil, []string{"123456"}, false},
+		"rejected":         {"000000", &TransactionCode{}, nil, []string{"000000"}, true},
+		"not known":        {"", &TransactionCode{}, []*int{nil}, []string{"123456"}, false},
+		"no code required": {"123456", nil, []*int{nil}, []string{""}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sent []string
@@ -365,8 +365,12 @@ func TestPreAuthorizedCodeGrant_KnownTransactionCode(t *testing.T) {
 
 			response, err := (&PreAuthorizedCodeFlowHandler{}).HandleGrant(s)
 
-			require.NoError(t, err)
-			require.True(t, response.PermissionGranted())
+			if test.fails {
+				require.ErrorContains(t, err, "known transaction code")
+			} else {
+				require.NoError(t, err)
+				require.True(t, response.PermissionGranted())
+			}
 			require.Equal(t, test.sent, sent)
 			require.Equal(t, test.prompts, handler.prompts)
 		})

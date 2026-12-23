@@ -388,8 +388,16 @@ func (h *PreAuthorizedCodeFlowHandler) HandleGrant(s *session) (AccessTokenRespo
 		return nil, err
 	}
 
-	var transactionCodeParameters *clientmodels.PreAuthorizedCodeTransactionCodeParameters = nil
 	txCodeRequired := grant.TxCode != nil
+	if txCodeRequired && s.knownTransactionCode != "" {
+		response, err := h.doTokenRequest(s, grant, &s.knownTransactionCode)
+		if err != nil {
+			return nil, fmt.Errorf("token request with the known transaction code failed: %w", err)
+		}
+		return response, nil
+	}
+
+	var transactionCodeParameters *clientmodels.PreAuthorizedCodeTransactionCodeParameters = nil
 	if txCodeRequired {
 		txCode := grant.TxCode
 
@@ -420,17 +428,16 @@ func (h *PreAuthorizedCodeFlowHandler) HandleGrant(s *session) (AccessTokenRespo
 			request.RemainingAttempts = &remaining
 		}
 
-		callback := TokenPermissionHandler(func(proceed bool, transactionCode *string) {
-			ch <- &preAuthPermissionResponse{
-				permissionGranted: proceed,
-				transactionCode:   transactionCode,
-			}
-		})
-		if attempt == 0 && txCodeRequired && s.knownTransactionCode != "" {
-			callback(true, &s.knownTransactionCode)
-		} else {
-			s.handler.RequestPreAuthorizedCodeFlowPermission(request, s.requestorInfo, callback)
-		}
+		s.handler.RequestPreAuthorizedCodeFlowPermission(
+			request,
+			s.requestorInfo,
+			TokenPermissionHandler(func(proceed bool, transactionCode *string) {
+				ch <- &preAuthPermissionResponse{
+					permissionGranted: proceed,
+					transactionCode:   transactionCode,
+				}
+			}),
+		)
 
 		permission := <-ch
 		if !permission.permissionGranted {
