@@ -107,13 +107,14 @@ func (client *Client) SetAllowInsecureHttp(allow bool) {
 // server in both the authorize request (auth-code flow) and the token request
 // (both auth-code and pre-authorized-code flows). The mobile wallet derives it
 // from the host of the inbound universal link that started the session, so
-// staging-host offers result in staging-host callbacks.
-func (client *Client) NewSession(ctx context.Context, sessionId int, credentialOfferEndpointUrl string, redirectUri string, handler Handler) SessionDismisser {
-	client.handleSessionAsync(ctx, sessionId, credentialOfferEndpointUrl, redirectUri, handler)
+// staging-host offers result in staging-host callbacks. `knownTransactionCode`
+// is empty unless the app already has the offer's transaction code.
+func (client *Client) NewSession(ctx context.Context, sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) SessionDismisser {
+	client.handleSessionAsync(ctx, sessionId, credentialOfferEndpointUrl, redirectUri, knownTransactionCode, handler)
 	return client
 }
 
-func (client *Client) handleSessionAsync(ctx context.Context, sessionId int, credentialOfferEndpointUrl string, redirectUri string, handler Handler) {
+func (client *Client) handleSessionAsync(ctx context.Context, sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) {
 	go func() {
 		// This goroutine is owned by irmago, so the app bridge's own recover
 		// does not cover it: an unrecovered panic here aborts the whole host
@@ -148,6 +149,11 @@ func (client *Client) handleSessionAsync(ctx context.Context, sessionId int, cre
 			return
 		}
 
+		if err := validateAgeVerificationOffer(credentialOfferEndpointUrl, credentialOffer, credentialIssuerMetadata); err != nil {
+			handleFailure(handler, "%v", err)
+			return
+		}
+
 		// SD-JWT VC type metadata is the spec-preferred source for credential
 		// display/claims (OID4VCI v1.0 § 12.2.4: format-specific mechanisms are
 		// "always preferred" over credential_metadata). Snapshot the VCI
@@ -164,7 +170,7 @@ func (client *Client) handleSessionAsync(ctx context.Context, sessionId int, cre
 		client.downloadLogos(ctx, credentialOffer, credentialIssuerMetadata, locale)
 
 		// Everything looks in order; handle the session by starting the Authorization flow (e.g. show UI to user, obtain authorization, etc)
-		err = client.handleCredentialOffer(ctx, sessionId, credentialOffer, credentialIssuerMetadata, baseline, resolver, redirectUri, locale, handler)
+		err = client.handleCredentialOffer(ctx, sessionId, credentialOffer, credentialIssuerMetadata, baseline, resolver, redirectUri, knownTransactionCode, locale, handler)
 
 		if err != nil {
 			handleFailure(handler, "failed to handle credential offer: %v", err)
@@ -180,6 +186,7 @@ func (client *Client) handleCredentialOffer(
 	originalCredentialMetadata map[string]*metadata.CredentialMetadata,
 	vctResolver *typemetadata.Resolver,
 	redirectUri string,
+	knownTransactionCode string,
 	locale string,
 	handler Handler,
 ) error {
@@ -207,6 +214,7 @@ func (client *Client) handleCredentialOffer(
 		locale:                     locale,
 		redirectUri:                redirectUri,
 		clientAttester:             client.clientAttester,
+		knownTransactionCode:       knownTransactionCode,
 	}
 	defer func() {
 		client.currentSession = nil
@@ -254,6 +262,31 @@ func (client *Client) validateCredentialOfferEndpointAndObtainCredentialOfferPar
 	}
 
 	return credentialOffer, nil
+}
+
+const (
+	// ageVerificationScheme is the EU age verification profile's own scheme for a
+	// credential offer (Annex A).
+	ageVerificationScheme  = "av-vci"
+	ageVerificationDoctype = "eu.europa.ec.av.1"
+)
+
+// validateAgeVerificationOffer refuses an av-vci:// link that offers anything but
+// proof of age. Offers under any other scheme pass.
+func validateAgeVerificationOffer(offerUrl string, offer *CredentialOffer, issuerMetadata *metadata.CredentialIssuerMetadata) error {
+	parsedUrl, err := url.Parse(offerUrl)
+	if err != nil {
+		return fmt.Errorf("failed to parse credential offer link: %w", err)
+	}
+	if parsedUrl.Scheme != ageVerificationScheme {
+		return nil
+	}
+	for _, id := range offer.CredentialConfigurationIds {
+		if doctype := issuerMetadata.CredentialConfigurationsSupported[id].Doctype; doctype != ageVerificationDoctype {
+			return fmt.Errorf("an %s link may only offer %s, but %q has doctype %q", ageVerificationScheme, ageVerificationDoctype, id, doctype)
+		}
+	}
+	return nil
 }
 
 func (client *Client) ParseAndValidateCredentialOffer(credentialOfferJson string) (*CredentialOffer, error) {

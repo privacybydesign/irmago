@@ -424,8 +424,16 @@ func (h *PreAuthorizedCodeFlowHandler) HandleGrant(s *session) (AccessTokenRespo
 		return nil, err
 	}
 
-	var transactionCodeParameters *clientmodels.PreAuthorizedCodeTransactionCodeParameters = nil
 	txCodeRequired := grant.TxCode != nil
+	if txCodeRequired && s.knownTransactionCode != "" {
+		response, err := h.doTokenRequest(s, grant, &s.knownTransactionCode)
+		if err != nil {
+			return nil, fmt.Errorf("token request with the known transaction code failed: %w", err)
+		}
+		return response, nil
+	}
+
+	var transactionCodeParameters *clientmodels.PreAuthorizedCodeTransactionCodeParameters = nil
 	if txCodeRequired {
 		txCode := grant.TxCode
 

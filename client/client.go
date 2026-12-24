@@ -478,6 +478,10 @@ type SessionRequestData struct {
 	// universal link (production vs staging). Required when Protocol is
 	// OpenID4VCI; ignored otherwise.
 	OpenID4VCIRedirectUri string `json:"openid4vci_redirect_uri,omitempty"`
+	// TransactionCode is the transaction code of an OpenID4VCI offer when the
+	// app already has it. The user is then not asked for one, and the session
+	// fails when the issuer rejects it.
+	TransactionCode string `json:"transaction_code,omitempty"`
 	// DcApi carries an OpenID4VP request the platform delivered through the W3C
 	// Digital Credentials API rather than through a URL. When set, Protocol must be
 	// OpenID4VP and URL is ignored; the resulting Authorization Response is

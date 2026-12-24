@@ -92,6 +92,16 @@ func (a *openid4vciSessionAdapter) RequestPermission(
 	requestorInfo *clientmodels.TrustedParty,
 	callback openid4vci.PermissionHandler,
 ) {
+	// With a known transaction code this is the first screen, so it sets what the
+	// skipped prompt normally sets.
+	a.session.State.Type = clientmodels.Type_Issuance
+	if requestorInfo != nil {
+		a.session.State.Requestor = *requestorInfo
+	}
+
+	// Quick fix for OID4VCI flow, to open the correct success-screen after issuance
+	a.session.State.ContinueOnSecondDevice = true
+
 	a.session.State.OfferedCredentials = offeredCredentials
 	a.session.State.Status = clientmodels.Status_RequestPermission
 	a.session.openid4vciPermissionHandler = callback

@@ -826,7 +826,7 @@ func (client *Client) NewSession(id int, sessionrequest string) {
 			session.error(fmt.Errorf("OpenID4VCI session request is missing openid4vci_redirect_uri"))
 			return
 		}
-		session.dismisser = client.openid4vciClient.NewSession(session.context(), id, sessionReq.URL, sessionReq.OpenID4VCIRedirectUri, &openid4vciSessionAdapter{session: session})
+		session.dismisser = client.openid4vciClient.NewSession(session.context(), id, sessionReq.URL, sessionReq.OpenID4VCIRedirectUri, sessionReq.TransactionCode, &openid4vciSessionAdapter{session: session})
 	default:
 		session.dismisser = client.irmaClient.NewSession(sessionrequest, &irmaSessionAdapter{session: session})
 	}
