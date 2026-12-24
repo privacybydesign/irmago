@@ -49,6 +49,11 @@ type Client struct {
 	// start, so a mid-flow locale change does not affect a running session.
 	currentLocale *clientmodels.CurrentLocale
 
+	// clientAttester gets wallet instance attestations for authorization
+	// servers that authenticate clients with one; nil when the wallet has no
+	// way to get one.
+	clientAttester ClientAttester
+
 	// Allow non-HTTPS for testing purposes
 	allowInsecureHttp bool
 }
@@ -63,6 +68,7 @@ func NewClient(httpClient *http.Client,
 	vcdmHolderVerifier *vcdmsdjwt.HolderVerificationProcessor,
 	formats services.CredentialFormats,
 	currentLocale *clientmodels.CurrentLocale,
+	clientAttester ClientAttester,
 ) (*Client, error) {
 	if config == nil {
 		return nil, fmt.Errorf("configuration cannot be nil")
@@ -82,6 +88,7 @@ func NewClient(httpClient *http.Client,
 		vcdmHolderVerifier: vcdmHolderVerifier,
 		formats:            formats,
 		currentLocale:      currentLocale,
+		clientAttester:     clientAttester,
 	}, nil
 }
 
@@ -102,12 +109,12 @@ func (client *Client) SetAllowInsecureHttp(allow bool) {
 // from the host of the inbound universal link that started the session, so
 // staging-host offers result in staging-host callbacks. `knownTransactionCode`
 // is empty unless the app already has the offer's transaction code.
-func (client *Client) NewSession(sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) SessionDismisser {
-	client.handleSessionAsync(sessionId, credentialOfferEndpointUrl, redirectUri, knownTransactionCode, handler)
+func (client *Client) NewSession(ctx context.Context, sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) SessionDismisser {
+	client.handleSessionAsync(ctx, sessionId, credentialOfferEndpointUrl, redirectUri, knownTransactionCode, handler)
 	return client
 }
 
-func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) {
+func (client *Client) handleSessionAsync(ctx context.Context, sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) {
 	go func() {
 		// This goroutine is owned by irmago, so the app bridge's own recover
 		// does not cover it: an unrecovered panic here aborts the whole host
@@ -121,7 +128,6 @@ func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointU
 		// downloaded for one locale but looked up for another. Read it once here
 		// and thread it through — this is the only currentLocale read in the file.
 		locale := client.currentLocale.Get()
-		ctx := context.Background()
 
 		credentialOfferJson, err := client.validateCredentialOfferEndpointAndObtainCredentialOfferParameters(credentialOfferEndpointUrl)
 		if err != nil {
@@ -164,7 +170,7 @@ func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointU
 		client.downloadLogos(ctx, credentialOffer, credentialIssuerMetadata, locale)
 
 		// Everything looks in order; handle the session by starting the Authorization flow (e.g. show UI to user, obtain authorization, etc)
-		err = client.handleCredentialOffer(sessionId, credentialOffer, credentialIssuerMetadata, baseline, resolver, redirectUri, knownTransactionCode, locale, handler)
+		err = client.handleCredentialOffer(ctx, sessionId, credentialOffer, credentialIssuerMetadata, baseline, resolver, redirectUri, knownTransactionCode, locale, handler)
 
 		if err != nil {
 			handleFailure(handler, "failed to handle credential offer: %v", err)
@@ -173,6 +179,7 @@ func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointU
 }
 
 func (client *Client) handleCredentialOffer(
+	ctx context.Context,
 	sessionId int,
 	credentialOffer *CredentialOffer,
 	credentialIssuerMetadata *metadata.CredentialIssuerMetadata,
@@ -190,6 +197,7 @@ func (client *Client) handleCredentialOffer(
 	}
 
 	client.currentSession = &session{
+		ctx:                        ctx,
 		id:                         sessionId,
 		credentialOffer:            credentialOffer,
 		credentialIssuerMetadata:   credentialIssuerMetadata,
@@ -205,6 +213,7 @@ func (client *Client) handleCredentialOffer(
 		originalCredentialMetadata: originalCredentialMetadata,
 		locale:                     locale,
 		redirectUri:                redirectUri,
+		clientAttester:             client.clientAttester,
 		knownTransactionCode:       knownTransactionCode,
 	}
 	defer func() {

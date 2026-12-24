@@ -33,7 +33,8 @@ rate_limiting:
   trusted_proxies: 1
   forwarders: []
 
-# Off: the wallet does no DPoP or wallet attestation, and these tests use the pre-authorized code flow, which has no PAR.
+# Off: a wallet without a wallet unit does no wallet attestation, and these tests use the pre-authorized code flow, which has no PAR.
+# A wallet attestation or DPoP proof that is sent anyway is still verified in full.
 require_pushed_authorization_requests: false
 require_dpop: false
 require_wallet_attestation: false
@@ -129,11 +130,14 @@ op:
         class: idpyoidc.server.oidc.token.Token
         kwargs:
           client_authn_method: [public]
+          # The test wallet provider's signing certificate, see docker-compose.yml.
+          trusted_attesters_path: /etc/issuer_config/trusted-attesters
       pushed_authorization:
         path: pushed_authorization
         class: idpyoidc.server.oauth2.pushed_authorization.PushedAuthorization
         kwargs:
           client_authn_method: [public]
+          trusted_attesters_path: /etc/issuer_config/trusted-attesters
 
     httpc_params:
       verify: false
