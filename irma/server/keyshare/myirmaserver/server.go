@@ -24,8 +24,12 @@ import (
 
 const (
 	linkEmailPollInterval = 5 * time.Second
-	// maxPendingLinkEmails bounds the unauthenticated /email/link sessions waiting for completion.
+	// maxPendingLinkEmails bounds the unauthenticated /email/link sessions waiting for completion,
+	// per server instance.
 	maxPendingLinkEmails = 1000
+	// linkEmailClientTimeout is short, because the app opens the session right after requesting it:
+	// a session that nobody opens must not keep its slot for the full session lifetime.
+	linkEmailClientTimeout = 60 // seconds
 )
 
 type Server struct {
@@ -37,10 +41,11 @@ type Server struct {
 	scheduler *gocron.Scheduler
 
 	// stopCtx is cancelled by Stop, ending the goroutines that wait for link sessions.
-	stopCtx          context.Context
-	stopLinks        context.CancelFunc
-	linkSlots        chan struct{}
-	linkPollInterval time.Duration
+	stopCtx           context.Context
+	stopLinks         context.CancelFunc
+	linkSlots         chan struct{}
+	linkPollInterval  time.Duration
+	linkClientTimeout int // seconds
 }
 
 var errUnknownEmail = errors.New("Email not associated with account")
@@ -73,15 +78,16 @@ func New(conf *Configuration) (*Server, error) {
 
 	stopCtx, stopLinks := context.WithCancel(context.Background())
 	s := &Server{
-		conf:             conf,
-		irmaserv:         irmaserv,
-		store:            store,
-		db:               conf.DB,
-		scheduler:        gocron.NewScheduler(time.UTC),
-		stopCtx:          stopCtx,
-		stopLinks:        stopLinks,
-		linkSlots:        make(chan struct{}, maxPendingLinkEmails),
-		linkPollInterval: linkEmailPollInterval,
+		conf:              conf,
+		irmaserv:          irmaserv,
+		store:             store,
+		db:                conf.DB,
+		scheduler:         gocron.NewScheduler(time.UTC),
+		stopCtx:           stopCtx,
+		stopLinks:         stopLinks,
+		linkSlots:         make(chan struct{}, maxPendingLinkEmails),
+		linkPollInterval:  linkEmailPollInterval,
+		linkClientTimeout: linkEmailClientTimeout,
 	}
 
 	if _, err := s.scheduler.Every(10).Seconds().Do(s.store.flush); err != nil {
@@ -769,7 +775,10 @@ func (s *Server) handleLinkEmail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	qr, token, frontendRequest, err := s.irmaserv.StartSession(
-		newIrmaDisclosureRequest(s.conf.KeyshareAttributes, s.conf.EmailAttributes),
+		&irma.ServiceProviderRequest{
+			RequestorBaseRequest: irma.RequestorBaseRequest{ClientTimeout: s.linkClientTimeout},
+			Request:              newIrmaDisclosureRequest(s.conf.KeyshareAttributes, s.conf.EmailAttributes),
+		},
 		nil, "",
 	)
 	if err != nil {
@@ -815,8 +824,13 @@ func (s *Server) awaitLinkEmail(token irma.RequestorToken) {
 			continue
 		}
 
-		if err := s.processLinkEmailResult(s.stopCtx, result); err != nil {
+		err = s.processLinkEmailResult(s.stopCtx, result)
+		if err != nil {
 			s.conf.Logger.WithField("error", err).Warn("Could not link email address")
+		}
+		if err == keyshare.ErrDB {
+			// The app already shows the disclosure as done, so retry while the result is kept.
+			continue
 		}
 		return
 	}

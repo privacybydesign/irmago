@@ -2,8 +2,10 @@ package myirmaserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,11 +128,35 @@ func TestLinkEmailReleasesSlot(t *testing.T) {
 	require.Eventually(t, func() bool { return len(myirmaServer.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
 }
 
-func TestLinkEmailRetriesOnError(t *testing.T) {
-	mr := miniredis.NewMiniRedis()
-	require.NoError(t, mr.Start())
-	defer mr.Close()
+func TestLinkEmailUnopenedSession(t *testing.T) {
+	myirmaServer, httpServer := StartMyIrmaServer(t, newLinkTestDB(), "")
+	defer StopMyIrmaServer(t, myirmaServer, httpServer)
+	restartLinkWatchers(myirmaServer)
+	require.Equal(t, linkEmailClientTimeout, myirmaServer.linkClientTimeout)
+	myirmaServer.linkClientTimeout = 1
 
+	// A session that no app opens gives its slot back after the client timeout.
+	test.HTTPPost(t, nil, "http://localhost:8081/email/link", "", nil, 200, nil)
+	require.Len(t, myirmaServer.linkSlots, 1)
+	require.Eventually(t, func() bool { return len(myirmaServer.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// failingDB fails to add an email address the first time.
+type failingDB struct {
+	*memoryDB
+	failed atomic.Bool
+}
+
+func (db *failingDB) addEmail(ctx context.Context, id int64, email string) error {
+	if !db.failed.Swap(true) {
+		return keyshare.ErrDB
+	}
+	return db.memoryDB.addEmail(ctx, id, email)
+}
+
+// startRedisLinkSession starts a link session in Redis on a server with the given database.
+func startRedisLinkSession(t *testing.T, db db) (*Server, *miniredis.Miniredis, irma.RequestorToken) {
+	mr := miniredis.RunT(t)
 	conf := &server.Configuration{
 		SchemesPath:   filepath.Join(test.FindTestdataFolder(t), "irma_configuration"),
 		Logger:        irma.Logger,
@@ -139,14 +165,13 @@ func TestLinkEmailRetriesOnError(t *testing.T) {
 	}
 	irmaserv, err := irmaserver.New(conf)
 	require.NoError(t, err)
-	defer irmaserv.Stop()
+	t.Cleanup(irmaserv.Stop)
 
-	stopCtx := t.Context()
 	s := &Server{
 		conf:             &Configuration{Configuration: conf},
 		irmaserv:         irmaserv,
-		db:               newLinkTestDB(),
-		stopCtx:          stopCtx,
+		db:               db,
+		stopCtx:          t.Context(),
 		linkSlots:        make(chan struct{}, 1),
 		linkPollInterval: 10 * time.Millisecond,
 	}
@@ -161,6 +186,11 @@ func TestLinkEmailRetriesOnError(t *testing.T) {
 	require.NoError(t, err)
 	s.linkSlots <- struct{}{}
 	go s.awaitLinkEmail(token)
+	return s, mr, token
+}
+
+func TestLinkEmailRetriesOnError(t *testing.T) {
+	s, mr, token := startRedisLinkSession(t, newLinkTestDB())
 
 	// A failing Redis does not mean the session is gone, so the watcher keeps its slot.
 	mr.SetError("redis unavailable")
@@ -168,8 +198,32 @@ func TestLinkEmailRetriesOnError(t *testing.T) {
 	assert.Len(t, s.linkSlots, 1)
 
 	mr.SetError("")
-	require.NoError(t, irmaserv.CancelSession(token))
+	require.NoError(t, s.irmaserv.CancelSession(token))
 	require.Eventually(t, func() bool { return len(s.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// The proofs may arrive at another server instance than the one that started the session, and
+// the app shows the disclosure as done before the address is saved, so a database error is retried.
+func TestLinkEmailRetriesOnDBError(t *testing.T) {
+	db := &failingDB{memoryDB: newLinkTestDB()}
+	s, mr, token := startRedisLinkSession(t, db)
+
+	// Finish the session in Redis only, as another instance would.
+	clientToken, err := mr.Get("token:" + string(token))
+	require.NoError(t, err)
+	stored, err := mr.Get("session:" + clientToken)
+	require.NoError(t, err)
+	var session map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stored), &session))
+	session["Status"] = irma.ServerStatusDone
+	session["Result"] = linkResult(linkUsername, linkEmail)
+	finished, err := json.Marshal(session)
+	require.NoError(t, err)
+	require.NoError(t, mr.Set("session:"+clientToken, string(finished)))
+
+	require.Eventually(t, func() bool { return len(s.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
+	assert.True(t, db.failed.Load())
+	assert.Equal(t, []userEmail{{Email: linkEmail}}, linkedEmails(t, db.memoryDB))
 }
 
 func TestLinkEmailStopEndsWatchers(t *testing.T) {
