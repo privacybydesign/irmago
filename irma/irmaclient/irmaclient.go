@@ -270,6 +270,24 @@ func (client *IrmaClient) PauseJobs() {
 	close(client.jobsPause)
 }
 
+// refused tells whether verifiers no longer accept the credential: its issuer revoked it, or
+// withdrew the key that signed it (see irma.MetadataAttribute.SignedAfterKeyExpiry). An issuer
+// withdraws a key by giving it expiry date -1 in a scheme update.
+//
+// The second cause is not stored with the credential. It is worked out from the scheme on
+// every call, so it follows scheme updates in both directions.
+func (client *IrmaClient) refused(attrs *irma.AttributeList) bool {
+	if attrs.Revoked {
+		return true
+	}
+	keyWithdrawn, err := attrs.SignedAfterKeyExpiry()
+	if err != nil {
+		irma.Logger.Warnf("could not check the key of credential %s: %v", attrs.CredentialType().Identifier(), err)
+		return false
+	}
+	return keyWithdrawn
+}
+
 // CredentialInfoList returns a list of information of all contained credentials.
 func (client *IrmaClient) CredentialInfoList() irma.CredentialInfoList {
 	list := irma.CredentialInfoList([]*irma.CredentialInfo{})
@@ -280,6 +298,7 @@ func (client *IrmaClient) CredentialInfoList() irma.CredentialInfoList {
 			if info == nil {
 				continue
 			}
+			info.Revoked = client.refused(attrlist)
 			list = append(list, info)
 		}
 	}
@@ -591,12 +610,7 @@ func (client *IrmaClient) addCredSuggestion(
 	haveCandidates bool,
 ) bool {
 	credType := client.Configuration.CredentialTypes[credTypeID]
-	credDeprecatedSince := credType.DeprecatedSince
-	issuerDeprecatedSince := client.Configuration.Issuers[credType.IssuerIdentifier()].DeprecatedSince
-	now := irma.Timestamp(time.Now())
-
-	if (!credDeprecatedSince.IsZero() && credDeprecatedSince.Before(now)) ||
-		(!issuerDeprecatedSince.IsZero() && issuerDeprecatedSince.Before(now)) {
+	if client.Configuration.CredentialTypeDeprecated(credTypeID) {
 		return false
 	}
 
@@ -646,7 +660,7 @@ func (client *IrmaClient) satisfiesCon(request irma.SessionRequest, attrs *irma.
 		return false, false
 	}
 	cred, _, _ := client.credentialByHash(attrs.Hash())
-	usable := !attrs.Revoked && (!request.Base().RequestsRevocation(credtype) || cred.NonRevocationWitness != nil)
+	usable := !client.refused(attrs) && (!request.Base().RequestsRevocation(credtype) || cred.NonRevocationWitness != nil)
 
 	skipExpiryCheck := slices.Contains(request.Disclosure().SkipExpiryCheck, attrs.CredentialType().Identifier())
 	if !skipExpiryCheck {
@@ -690,7 +704,7 @@ func (set credCandidateSet) expand(client *IrmaClient, base *irma.BaseRequest, c
 						return nil, err
 					}
 					attropt.Expired = !attrlist.IsValid()
-					attropt.Revoked = attrlist.Revoked
+					attropt.Revoked = client.refused(attrlist)
 					attropt.NotRevokable = cred.NonRevocationWitness == nil && base.RequestsRevocation(credopt.Type)
 				}
 				candidateSet = append(candidateSet, attropt)
@@ -853,7 +867,7 @@ func (client *IrmaClient) ProofBuilders(choice *irma.DisclosureChoice, request i
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if cred.attrs.Revoked {
+		if client.refused(cred.attrs) {
 			return nil, nil, nil, revocation.ErrorRevoked
 		}
 		nonrev := request.Base().RequestsRevocation(cred.CredentialType().Identifier())

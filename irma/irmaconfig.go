@@ -52,8 +52,10 @@ type Configuration struct {
 	// (i.e., invalid signature, parsing error), and the problem that occurred when parsing them
 	DisabledSchemeManagers map[SchemeManagerIdentifier]*SchemeManagerError
 
-	// Listeners for configuration changes from initialization and updating of the schemes
-	UpdateListeners []ConfigurationListener
+	// Listeners for configuration changes from initialization and updating of the schemes.
+	// Left out of JSON: functions cannot be encoded, so one listener would make encoding the
+	// whole configuration fail.
+	UpdateListeners []ConfigurationListener `json:"-"`
 
 	// Path to the irma_configuration folder that this instance represents
 	Path        string
@@ -452,6 +454,23 @@ func (conf *Configuration) ContainsCredentialType(cred CredentialTypeIdentifier)
 	return conf.SchemeManagers[cred.IssuerIdentifier().SchemeManagerIdentifier()] != nil &&
 		conf.Issuers[cred.IssuerIdentifier()] != nil &&
 		conf.CredentialTypes[cred] != nil
+}
+
+// CredentialTypeDeprecated reports whether the scheme no longer issues the credential
+// type: it or its issuer has a DeprecatedSince that has passed. Credentials of such a
+// type can still be held and disclosed, but no longer obtained. A DeprecatedSince in
+// the future is not in effect yet. Unknown credential types are not deprecated.
+func (conf *Configuration) CredentialTypeDeprecated(cred CredentialTypeIdentifier) bool {
+	credType := conf.CredentialTypes[cred]
+	if credType == nil {
+		return false
+	}
+	now := Timestamp(time.Now())
+	if since := credType.DeprecatedSince; !since.IsZero() && since.Before(now) {
+		return true
+	}
+	issuer := conf.Issuers[credType.IssuerIdentifier()]
+	return issuer != nil && !issuer.DeprecatedSince.IsZero() && issuer.DeprecatedSince.Before(now)
 }
 
 func (conf *Configuration) addReverseHash(credid CredentialTypeIdentifier) {

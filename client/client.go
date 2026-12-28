@@ -323,6 +323,13 @@ func New(
 	}
 
 	client.sessionManager.Client = client
+
+	// A scheme update can change what the app shows for credentials it already has: their
+	// names and logos, and whether the issuer withdrew the key that signed them. Added here,
+	// after the schemes were read at startup, so that only later changes reach the app.
+	irmaConf.UpdateListeners = append(irmaConf.UpdateListeners, func(*irma.Configuration) {
+		client.handler.CredentialsChanged()
+	})
 	client.imageBackfill = services.NewImageBackfiller(eudiStorage, common.HTTPClient, func(cached int) {
 		// Re-read the credentials the app has already rendered, but only when
 		// the sweep put new logos on disk — nothing new, nothing to redraw.
@@ -400,6 +407,10 @@ type SessionRequestData struct {
 	// universal link (production vs staging). Required when Protocol is
 	// OpenID4VCI; ignored otherwise.
 	OpenID4VCIRedirectUri string `json:"openid4vci_redirect_uri,omitempty"`
+	// TransactionCode is the transaction code of an OpenID4VCI offer when the
+	// app already has it. The user is then not asked for one, and the session
+	// fails when the issuer rejects it.
+	TransactionCode string `json:"transaction_code,omitempty"`
 	// DcApi carries an OpenID4VP request the platform delivered through the W3C
 	// Digital Credentials API rather than through a URL. When set, Protocol must be
 	// OpenID4VP and URL is ignored; the resulting Authorization Response is

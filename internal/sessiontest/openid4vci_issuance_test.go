@@ -1,6 +1,7 @@
 package sessiontest
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ func testSessionHandlerForOpenID4VCIPreAuth(t *testing.T) {
 	t.Run("grants permission and exchanges token", testOpenID4VCIPreAuthFlowGrantsPermissionAndExchangesToken)
 	t.Run("denies permission after grant", testOpenID4VCIPreAuthFlowDeniesPermission)
 	t.Run("with tx_code grants permission and exchanges token", testOpenID4VCIPreAuthFlowWithTxCode)
+	t.Run("tx_code known at the start is not asked for", testOpenID4VCIPreAuthFlowWithKnownTxCode)
 	t.Run("wrong tx_code can be retried", testOpenID4VCIPreAuthFlowWrongTxCodeRetry)
 	t.Run("tx_code retries are exhausted after max attempts", testOpenID4VCIPreAuthFlowTxCodeRetriesExhausted)
 	t.Run("user can cancel mid-tx_code-retry", testOpenID4VCIPreAuthFlowCancelMidTxCodeRetry)
@@ -222,6 +224,31 @@ func testOpenID4VCIPreAuthFlowWithTxCode(t *testing.T) {
 			Value:       strVal("txcode@example.com"),
 		},
 	)
+}
+
+func testOpenID4VCIPreAuthFlowWithKnownTxCode(t *testing.T) {
+	c, sessionHandler := createClientWithoutKeyshareEnrollment(t, nil)
+	defer c.Close()
+
+	offer := createPreAuthOfferWithTxCode(t)
+
+	sessionReq, err := json.Marshal(client.SessionRequestData{
+		URL:                   offer.URI,
+		Protocol:              clientmodels.Protocol_OpenID4VCI,
+		OpenID4VCIRedirectUri: openid4vciRedirectURI,
+		TransactionCode:       offer.TxCode,
+	})
+	require.NoError(t, err)
+	c.NewSession(1, string(sessionReq))
+
+	session := awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, 1, clientmodels.Type_Issuance, clientmodels.Status_RequestPermission)
+	require.NotEmpty(t, session.Requestor.Name)
+
+	grantPermission(t, c, session.Id)
+	session = awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, 1, clientmodels.Type_Issuance, clientmodels.Status_Success)
+	require.Equal(t, "CREDENTIAL_ISSUED", checkOfferStatus(t, preAuthIssuerURL, preAuthAdminToken, offer.ID))
 }
 
 func testOpenID4VCIPreAuthFlowWrongTxCodeRetry(t *testing.T) {

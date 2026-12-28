@@ -59,3 +59,17 @@ func TestFinish_DispatchesLaterDifferentState(t *testing.T) {
 		clientmodels.Status_Success,
 	}, spy.statuses)
 }
+
+// With a known transaction code the permission screen is the first the user sees,
+// so its state must carry what the skipped prompt normally fills in.
+func TestRequestPermission_FillsStateWithoutEarlierPrompt(t *testing.T) {
+	session, spy := newFinishTestSession()
+	adapter := &openid4vciSessionAdapter{session: session}
+
+	adapter.RequestPermission(nil, &clientmodels.TrustedParty{Id: "issuer"}, func(bool) {})
+
+	require.Equal(t, []clientmodels.SessionStatus{clientmodels.Status_RequestPermission}, spy.statuses)
+	require.Equal(t, clientmodels.Type_Issuance, session.State.Type)
+	require.Equal(t, "issuer", session.State.Requestor.Id)
+	require.True(t, session.State.ContinueOnSecondDevice)
+}

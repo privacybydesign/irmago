@@ -111,7 +111,11 @@ func (sm *SignedMessage) VerifyTimestamp(message string, conf *Configuration) er
 	for i, proof := range sm.Signature {
 		proofd := proof.(*gabi.ProofD)
 		sigs[i] = proofd.A
-		ct := MetadataFromInt(proofd.ADisclosed[1], conf).CredentialType()
+		metadata, err := metadataAttribute(proofd, conf)
+		if err != nil {
+			return err
+		}
+		ct := metadata.CredentialType()
 		if ct == nil {
 			return errors.New("Cannot verify timestamp: signature contains attributes from unknown credential type")
 		}

@@ -172,7 +172,7 @@ func unixPtrIfNotZero(t time.Time) *int64 {
 // CBOR of an IssuerSigned structure, and a Document (docType + issuerSigned) is
 // the natural thing to send when the docType has to travel with it. The EUDI
 // reference issuer sends neither: it returns a whole DeviceResponse envelope,
-// documents array and all (see cbor2elems in its formatter_func.py, which reads
+// documents array and all (see cbor2elems in its app/services/formatters.py, which reads
 // its own output back as documents[0].issuerSigned). Decoding that into a
 // Document silently produced a zero-valued struct, so the credential failed with
 // "empty COSE_Sign1" — a decode mismatch reported as if the issuer's signature
