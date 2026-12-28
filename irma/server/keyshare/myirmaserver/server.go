@@ -121,6 +121,10 @@ func (s *Server) Handler() http.Handler {
 		// Email verification
 		router.Post("/verify", s.handleVerifyEmail)
 
+		// Email address linking by the app, without login
+		router.Post("/email/link", s.handleLinkEmail)
+		router.Post("/email/link/finish", s.handleFinishLinkEmail)
+
 		// Session management
 		router.Post("/checksession", s.handleCheckSession)
 
@@ -735,6 +739,89 @@ func (s *Server) handleAddEmail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleLinkEmail starts one disclosure session for a keyshare attribute and an email attribute.
+// Both attributes are disclosed in a single session, so they belong to the same wallet. The app
+// passes the returned token to handleFinishLinkEmail when the session is done.
+func (s *Server) handleLinkEmail(w http.ResponseWriter, r *http.Request) {
+	qr, token, frontendRequest, err := s.irmaserv.StartSession(
+		newIrmaDisclosureRequest(s.conf.KeyshareAttributes, s.conf.EmailAttributes),
+		nil, "",
+	)
+	if err != nil {
+		s.conf.Logger.WithField("error", err).Error("Error during startup of IRMA session for linking email address")
+		keyshare.WriteError(w, err)
+		return
+	}
+
+	server.WriteJson(w, server.SessionPackage{
+		SessionPtr:      qr,
+		Token:           token,
+		FrontendRequest: frontendRequest,
+	})
+}
+
+func (s *Server) handleFinishLinkEmail(w http.ResponseWriter, r *http.Request) {
+	var body string
+	if err := server.ParseBody(r, &body); err != nil {
+		server.WriteError(w, server.ErrorInvalidRequest, err.Error())
+		return
+	}
+	token, err := irma.ParseRequestorToken(body)
+	if err != nil {
+		server.WriteError(w, server.ErrorInvalidRequest, err.Error())
+		return
+	}
+
+	result, err := s.irmaserv.GetSessionResult(token)
+	if _, unknown := err.(*irmaserver.UnknownSessionError); unknown {
+		server.WriteError(w, server.ErrorSessionUnknown, "")
+		return
+	}
+	if err != nil {
+		s.conf.Logger.WithField("error", err).Error("Could not get result of session for linking email address")
+		server.WriteError(w, server.ErrorInternal, "")
+		return
+	}
+
+	if err := s.processLinkEmailResult(r.Context(), result); err != nil {
+		server.WriteResponse(w, nil, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) processLinkEmailResult(ctx context.Context, result *server.SessionResult) *irma.RemoteError {
+	if result.Status != irma.ServerStatusDone {
+		return server.RemoteError(server.ErrorUnexpectedRequest, "session is not done")
+	}
+	if result.ProofStatus != irma.ProofStatusValid {
+		s.conf.Logger.Info("received invalid keyshare or email attribute")
+		return server.RemoteError(server.ErrorInvalidProofs, "")
+	}
+	// The token comes from the client, so check that this was a session for linking an email address.
+	if len(result.Disclosed) != 2 || len(result.Disclosed[0]) != 1 || len(result.Disclosed[1]) != 1 {
+		return server.RemoteError(server.ErrorUnexpectedRequest, "not a session for linking an email address")
+	}
+
+	username, email := result.Disclosed[0][0].RawValue, result.Disclosed[1][0].RawValue
+	if username == nil || email == nil {
+		return server.RemoteError(server.ErrorAttributesMissing, "")
+	}
+
+	id, err := s.db.userIDByUsername(ctx, *username)
+	if err == keyshare.ErrUserNotFound {
+		return server.RemoteError(server.ErrorUserNotRegistered, "")
+	}
+	if err == nil {
+		err = s.db.addEmail(ctx, id, *email)
+	}
+	if err != nil {
+		s.conf.Logger.WithField("error", err).Error("Could not link email address to user")
+		return server.RemoteError(server.ErrorInternal, "")
+	}
+	return nil
+}
+
 func (s *Server) sessionMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := server.NewHTTPResponseRecorder(w)
@@ -774,14 +861,18 @@ func (s *Server) sessionFromCookie(r *http.Request, handler func(ses *session) e
 	return s.store.update(r.Context(), token.Value, handler)
 }
 
-// newIrmaDisclosureRequest composes an irma.DisclosureRequest with one attribute disjunction
-// containing every given attribute type identifier as an option in that disjunction.
-func newIrmaDisclosureRequest(attrs []irma.AttributeTypeIdentifier) *irma.DisclosureRequest {
-	discon := irma.AttributeDisCon{}
-	for _, attr := range attrs {
-		discon = append(discon, irma.AttributeCon{irma.NewAttributeRequest(attr.String())})
-	}
+// newIrmaDisclosureRequest composes an irma.DisclosureRequest with one attribute disjunction for
+// each given list, containing every attribute type identifier of that list as an option in that
+// disjunction. The disjunctions together form a conjunction.
+func newIrmaDisclosureRequest(attrLists ...[]irma.AttributeTypeIdentifier) *irma.DisclosureRequest {
 	request := irma.NewDisclosureRequest()
-	request.Disclose = irma.AttributeConDisCon{discon}
+	request.Disclose = irma.AttributeConDisCon{}
+	for _, attrs := range attrLists {
+		discon := irma.AttributeDisCon{}
+		for _, attr := range attrs {
+			discon = append(discon, irma.AttributeCon{irma.NewAttributeRequest(attr.String())})
+		}
+		request.Disclose = append(request.Disclose, discon)
+	}
 	return request
 }

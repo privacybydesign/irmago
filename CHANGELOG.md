@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - An app can pass the transaction code of an OpenID4VCI offer along when it starts the session, as `transaction_code` in the session request, when it already has it. The user is then not asked for a code, and the session fails when the issuer rejects it.
 - The client opens `av-vci://` links, the EU age verification profile's scheme for a credential offer, and refuses one that offers anything but proof of age (`eu.europa.ec.av.1`).
+- `POST /email/link` and `POST /email/link/finish` in `myirmaserver` let the app link an email address to its keyshare account with one disclosure session, without a MyYivi login. The first starts a session that asks for the keyshare attribute and an email attribute together, and returns a token. After the session the app sends that token to the second, which links the email address as `/email/add` does and tells the app whether that worked. There is no limit per client, so set one in the reverse proxy ([#744](https://github.com/privacybydesign/irmago/issues/744))
 
 ## [1.7.2] - 2026-12-14
 ### Added
