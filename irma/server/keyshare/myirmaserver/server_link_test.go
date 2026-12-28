@@ -3,9 +3,10 @@ package myirmaserver
 import (
 	"context"
 	"encoding/json"
-	"net/url"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,11 +51,71 @@ func linkedEmails(t *testing.T, db *memoryDB) []userEmail {
 	return user.Emails
 }
 
-// restartLinkWatchers undoes the Stop call of StartMyIrmaServer for the goroutines
-// that wait for link sessions.
-func restartLinkWatchers(s *Server) {
-	s.stopCtx, s.stopLinks = context.WithCancel(context.Background())
-	s.linkPollInterval = 10 * time.Millisecond
+// newLinkTestServer returns a server instance that keeps its sessions in the given Redis.
+func newLinkTestServer(t *testing.T, mr *miniredis.Miniredis, db db) http.Handler {
+	conf := &server.Configuration{
+		SchemesPath:          filepath.Join(test.FindTestdataFolder(t), "irma_configuration"),
+		Logger:               irma.Logger,
+		DisableSchemesUpdate: true,
+		StoreType:            "redis",
+		RedisSettings:        &server.RedisSettings{Addr: mr.Addr(), DisableTLS: true},
+	}
+	irmaserv, err := irmaserver.New(conf)
+	require.NoError(t, err)
+	t.Cleanup(irmaserv.Stop)
+
+	s := &Server{
+		conf: &Configuration{
+			Configuration:      conf,
+			KeyshareAttributes: []irma.AttributeTypeIdentifier{irma.NewAttributeTypeIdentifier("test.test.mijnirma.email")},
+			EmailAttributes:    []irma.AttributeTypeIdentifier{irma.NewAttributeTypeIdentifier("test.test.email.email")},
+		},
+		irmaserv: irmaserv,
+		db:       db,
+	}
+	return s.Handler()
+}
+
+func linkPost(t *testing.T, handler http.Handler, path, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body)))
+	return w
+}
+
+func requireLinkError(t *testing.T, w *httptest.ResponseRecorder, expected server.Error) {
+	var rerr irma.RemoteError
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rerr))
+	require.Equal(t, string(expected.Type), rerr.ErrorName)
+	require.Equal(t, expected.Status, w.Code)
+}
+
+// setLinkResult stores a session result in Redis, as the instance that handles the proofs would.
+func setLinkResult(t *testing.T, mr *miniredis.Miniredis, token irma.RequestorToken, result *server.SessionResult) {
+	clientToken, err := mr.Get("token:" + string(token))
+	require.NoError(t, err)
+	stored, err := mr.Get("session:" + clientToken)
+	require.NoError(t, err)
+	var session map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stored), &session))
+	session["Status"] = result.Status
+	session["Result"] = result
+	bts, err := json.Marshal(session)
+	require.NoError(t, err)
+	require.NoError(t, mr.Set("session:"+clientToken, string(bts)))
+}
+
+// failingDB fails to add an email address the first time.
+type failingDB struct {
+	*memoryDB
+	failed bool
+}
+
+func (db *failingDB) addEmail(ctx context.Context, id int64, email string) error {
+	if !db.failed {
+		db.failed = true
+		return keyshare.ErrDB
+	}
+	return db.memoryDB.addEmail(ctx, id, email)
 }
 
 func TestNewIrmaDisclosureRequest(t *testing.T) {
@@ -80,226 +141,69 @@ func TestNewIrmaDisclosureRequest(t *testing.T) {
 	}, both.Disclose[1])
 }
 
-func TestLinkEmailStartsSession(t *testing.T) {
-	myirmaServer, httpServer := StartMyIrmaServer(t, newLinkTestDB(), "")
-	defer StopMyIrmaServer(t, myirmaServer, httpServer)
+func TestLinkEmail(t *testing.T) {
+	mr := miniredis.RunT(t)
+	db := &failingDB{memoryDB: newLinkTestDB()}
+	first, second := newLinkTestServer(t, mr, db), newLinkTestServer(t, mr, db)
 
 	// No login is involved and no session cookie is set.
-	client := test.NewHTTPClient()
+	w := linkPost(t, first, "/email/link", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Empty(t, w.Result().Cookies())
 	var pkg server.SessionPackage
-	test.HTTPPost(t, client, "http://localhost:8081/email/link", "", nil, 200, &pkg)
-
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &pkg))
 	require.NotNil(t, pkg.SessionPtr)
 	assert.Equal(t, irma.ActionDisclosing, pkg.SessionPtr.Type)
 	assert.NotEmpty(t, pkg.SessionPtr.URL)
 	require.NotNil(t, pkg.FrontendRequest)
 	assert.NotEmpty(t, pkg.FrontendRequest.Authorization)
-	assert.Empty(t, client.Jar.Cookies(&url.URL{Scheme: "http", Host: "localhost:8081"}))
-}
+	require.NotEmpty(t, pkg.Token)
 
-func TestLinkEmailPendingLimit(t *testing.T) {
-	myirmaServer, httpServer := StartMyIrmaServer(t, newLinkTestDB(), "")
-	defer StopMyIrmaServer(t, myirmaServer, httpServer)
+	requireLinkError(t, linkPost(t, second, "/email/link/finish", string(pkg.Token)), server.ErrorUnexpectedRequest)
+	assert.Empty(t, linkedEmails(t, db.memoryDB))
 
-	for range cap(myirmaServer.linkSlots) {
-		myirmaServer.linkSlots <- struct{}{}
+	// Another instance than the one that started the session can finish it. The app can try
+	// again after a database error, and repeating a success changes nothing.
+	setLinkResult(t, mr, pkg.Token, linkResult(linkUsername, linkEmail))
+	requireLinkError(t, linkPost(t, second, "/email/link/finish", string(pkg.Token)), server.ErrorInternal)
+	for range 2 {
+		require.Equal(t, http.StatusNoContent, linkPost(t, second, "/email/link/finish", string(pkg.Token)).Code)
+		assert.Equal(t, []userEmail{{Email: linkEmail}}, linkedEmails(t, db.memoryDB))
 	}
 
-	test.HTTPPost(t, nil, "http://localhost:8081/email/link", "", nil, 429, nil)
-}
-
-func TestLinkEmailReleasesSlot(t *testing.T) {
-	myirmaServer, httpServer := StartMyIrmaServer(t, newLinkTestDB(), "")
-	defer StopMyIrmaServer(t, myirmaServer, httpServer)
-	restartLinkWatchers(myirmaServer)
-
-	// Until the session is finished the watcher keeps its slot.
-	_, token, _, err := myirmaServer.irmaserv.StartSession(
-		newIrmaDisclosureRequest(myirmaServer.conf.KeyshareAttributes, myirmaServer.conf.EmailAttributes),
-		nil, "",
-	)
-	require.NoError(t, err)
-	myirmaServer.linkSlots <- struct{}{}
-	go myirmaServer.awaitLinkEmail(token)
-	time.Sleep(10 * myirmaServer.linkPollInterval)
-	assert.Len(t, myirmaServer.linkSlots, 1)
-
-	require.NoError(t, myirmaServer.irmaserv.CancelSession(token))
-	require.Eventually(t, func() bool { return len(myirmaServer.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
-}
-
-func TestLinkEmailUnopenedSession(t *testing.T) {
-	myirmaServer, httpServer := StartMyIrmaServer(t, newLinkTestDB(), "")
-	defer StopMyIrmaServer(t, myirmaServer, httpServer)
-	restartLinkWatchers(myirmaServer)
-	require.Equal(t, linkEmailClientTimeout, myirmaServer.linkClientTimeout)
-	myirmaServer.linkClientTimeout = 1
-
-	// A session that no app opens gives its slot back after the client timeout.
-	test.HTTPPost(t, nil, "http://localhost:8081/email/link", "", nil, 200, nil)
-	require.Len(t, myirmaServer.linkSlots, 1)
-	require.Eventually(t, func() bool { return len(myirmaServer.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
-}
-
-// failingDB fails to add an email address the first time.
-type failingDB struct {
-	*memoryDB
-	failed atomic.Bool
-}
-
-func (db *failingDB) addEmail(ctx context.Context, id int64, email string) error {
-	if !db.failed.Swap(true) {
-		return keyshare.ErrDB
-	}
-	return db.memoryDB.addEmail(ctx, id, email)
-}
-
-// startRedisLinkSession starts a link session in Redis on a server with the given database.
-func startRedisLinkSession(t *testing.T, db db) (*Server, *miniredis.Miniredis, irma.RequestorToken) {
-	mr := miniredis.RunT(t)
-	conf := &server.Configuration{
-		SchemesPath:   filepath.Join(test.FindTestdataFolder(t), "irma_configuration"),
-		Logger:        irma.Logger,
-		StoreType:     "redis",
-		RedisSettings: &server.RedisSettings{Addr: mr.Addr(), DisableTLS: true},
-	}
-	irmaserv, err := irmaserver.New(conf)
-	require.NoError(t, err)
-	t.Cleanup(irmaserv.Stop)
-
-	s := &Server{
-		conf:             &Configuration{Configuration: conf},
-		irmaserv:         irmaserv,
-		db:               db,
-		stopCtx:          t.Context(),
-		linkSlots:        make(chan struct{}, 1),
-		linkPollInterval: 10 * time.Millisecond,
-	}
-
-	_, token, _, err := irmaserv.StartSession(
-		newIrmaDisclosureRequest(
-			[]irma.AttributeTypeIdentifier{irma.NewAttributeTypeIdentifier("test.test.mijnirma.email")},
-			[]irma.AttributeTypeIdentifier{irma.NewAttributeTypeIdentifier("test.test.email.email")},
-		),
-		nil, "",
-	)
-	require.NoError(t, err)
-	s.linkSlots <- struct{}{}
-	go s.awaitLinkEmail(token)
-	return s, mr, token
-}
-
-func TestLinkEmailRetriesOnError(t *testing.T) {
-	s, mr, token := startRedisLinkSession(t, newLinkTestDB())
-
-	// A failing Redis does not mean the session is gone, so the watcher keeps its slot.
 	mr.SetError("redis unavailable")
-	time.Sleep(10 * s.linkPollInterval)
-	assert.Len(t, s.linkSlots, 1)
-
+	requireLinkError(t, linkPost(t, second, "/email/link/finish", string(pkg.Token)), server.ErrorInternal)
 	mr.SetError("")
-	require.NoError(t, s.irmaserv.CancelSession(token))
-	require.Eventually(t, func() bool { return len(s.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
+
+	requireLinkError(t, linkPost(t, second, "/email/link/finish", "abcdefghijklmnopqrst"), server.ErrorSessionUnknown)
+	requireLinkError(t, linkPost(t, second, "/email/link/finish", ""), server.ErrorInvalidRequest)
 }
 
-// The proofs may arrive at another server instance than the one that started the session, and
-// the app shows the disclosure as done before the address is saved, so a database error is retried.
-func TestLinkEmailRetriesOnDBError(t *testing.T) {
-	db := &failingDB{memoryDB: newLinkTestDB()}
-	s, mr, token := startRedisLinkSession(t, db)
-
-	// Finish the session in Redis only, as another instance would.
-	clientToken, err := mr.Get("token:" + string(token))
-	require.NoError(t, err)
-	stored, err := mr.Get("session:" + clientToken)
-	require.NoError(t, err)
-	var session map[string]any
-	require.NoError(t, json.Unmarshal([]byte(stored), &session))
-	session["Status"] = irma.ServerStatusDone
-	session["Result"] = linkResult(linkUsername, linkEmail)
-	finished, err := json.Marshal(session)
-	require.NoError(t, err)
-	require.NoError(t, mr.Set("session:"+clientToken, string(finished)))
-
-	require.Eventually(t, func() bool { return len(s.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
-	assert.True(t, db.failed.Load())
-	assert.Equal(t, []userEmail{{Email: linkEmail}}, linkedEmails(t, db.memoryDB))
-}
-
-func TestLinkEmailStopEndsWatchers(t *testing.T) {
-	myirmaServer, httpServer := StartMyIrmaServer(t, newLinkTestDB(), "")
-	defer StopMyIrmaServer(t, myirmaServer, httpServer)
-	restartLinkWatchers(myirmaServer)
-
-	test.HTTPPost(t, nil, "http://localhost:8081/email/link", "", nil, 200, nil)
-	require.Len(t, myirmaServer.linkSlots, 1)
-
-	myirmaServer.Stop()
-	require.Eventually(t, func() bool { return len(myirmaServer.linkSlots) == 0 }, 5*time.Second, 10*time.Millisecond)
-}
-
-func TestProcessLinkEmailResult(t *testing.T) {
-	ctx := context.Background()
-	nilValue := func(result *server.SessionResult) *server.SessionResult {
-		result.Disclosed[1][0].RawValue = nil
+func TestLinkEmailRejectsResult(t *testing.T) {
+	with := func(change func(*server.SessionResult)) *server.SessionResult {
+		result := linkResult(linkUsername, linkEmail)
+		change(result)
 		return result
 	}
-	withStatus := func(result *server.SessionResult, status irma.ServerStatus) *server.SessionResult {
-		result.Status = status
-		return result
-	}
-	invalidProofs := linkResult(linkUsername, linkEmail)
-	invalidProofs.ProofStatus = irma.ProofStatusInvalid
-	oneAttribute := linkResult(linkUsername, linkEmail)
-	oneAttribute.Disclosed = oneAttribute.Disclosed[:1]
-
-	t.Run("links email to the user of the disclosed username", func(t *testing.T) {
-		db := newLinkTestDB()
-		s := &Server{db: db}
-
-		require.NoError(t, s.processLinkEmailResult(ctx, linkResult(linkUsername, linkEmail)))
-		assert.Equal(t, []userEmail{{Email: linkEmail}}, linkedEmails(t, db))
-	})
-
-	t.Run("an already linked email stays linked once", func(t *testing.T) {
-		db := newLinkTestDB()
-		s := &Server{db: db}
-
-		require.NoError(t, s.processLinkEmailResult(ctx, linkResult(linkUsername, linkEmail)))
-		require.NoError(t, s.processLinkEmailResult(ctx, linkResult(linkUsername, linkEmail)))
-		assert.Equal(t, []userEmail{{Email: linkEmail}}, linkedEmails(t, db))
-	})
-
-	t.Run("unknown username", func(t *testing.T) {
-		db := newLinkTestDB()
-		s := &Server{db: db}
-
-		assert.Equal(t, keyshare.ErrUserNotFound, s.processLinkEmailResult(ctx, linkResult("unknown", linkEmail)))
-		assert.Empty(t, linkedEmails(t, db))
-	})
-
-	for name, result := range map[string]*server.SessionResult{
-		"invalid proofs":       invalidProofs,
-		"one disclosed value":  oneAttribute,
-		"missing email value":  nilValue(linkResult(linkUsername, linkEmail)),
-		"no disclosed values":  {Status: irma.ServerStatusDone, ProofStatus: irma.ProofStatusValid},
-		"empty disclosed list": {Status: irma.ServerStatusDone, ProofStatus: irma.ProofStatusValid, Disclosed: [][]*irma.DisclosedAttribute{{}, {}}},
+	for name, tc := range map[string]struct {
+		result   *server.SessionResult
+		expected server.Error
+	}{
+		"unknown username":      {linkResult("unknown", linkEmail), server.ErrorUserNotRegistered},
+		"missing email value":   {with(func(r *server.SessionResult) { r.Disclosed[1][0].RawValue = nil }), server.ErrorAttributesMissing},
+		"cancelled":             {with(func(r *server.SessionResult) { r.Status = irma.ServerStatusCancelled }), server.ErrorUnexpectedRequest},
+		"timed out":             {with(func(r *server.SessionResult) { r.Status = irma.ServerStatusTimeout }), server.ErrorUnexpectedRequest},
+		"invalid proofs":        {with(func(r *server.SessionResult) { r.ProofStatus = irma.ProofStatusInvalid }), server.ErrorInvalidProofs},
+		"expired attributes":    {with(func(r *server.SessionResult) { r.ProofStatus = irma.ProofStatusExpired }), server.ErrorInvalidProofs},
+		"other kind of session": {with(func(r *server.SessionResult) { r.Disclosed = r.Disclosed[:1] }), server.ErrorUnexpectedRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := newLinkTestDB()
-			s := &Server{db: db}
+			s := &Server{db: db, conf: &Configuration{Configuration: &server.Configuration{Logger: irma.Logger}}}
 
-			assert.Error(t, s.processLinkEmailResult(ctx, result))
-			assert.Empty(t, linkedEmails(t, db))
-		})
-	}
-
-	for _, status := range []irma.ServerStatus{irma.ServerStatusCancelled, irma.ServerStatusTimeout} {
-		t.Run(string(status), func(t *testing.T) {
-			db := newLinkTestDB()
-			s := &Server{db: db}
-
-			require.NoError(t, s.processLinkEmailResult(ctx, withStatus(linkResult(linkUsername, linkEmail), status)))
+			err := s.processLinkEmailResult(t.Context(), tc.result)
+			require.NotNil(t, err)
+			assert.Equal(t, string(tc.expected.Type), err.ErrorName)
 			assert.Empty(t, linkedEmails(t, db))
 		})
 	}

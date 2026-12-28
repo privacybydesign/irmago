@@ -22,16 +22,6 @@ import (
 	"github.com/privacybydesign/irmago/irma/server/irmaserver"
 )
 
-const (
-	linkEmailPollInterval = 5 * time.Second
-	// maxPendingLinkEmails bounds the unauthenticated /email/link sessions waiting for completion,
-	// per server instance.
-	maxPendingLinkEmails = 1000
-	// linkEmailClientTimeout is short, because the app opens the session right after requesting it:
-	// a session that nobody opens must not keep its slot for the full session lifetime.
-	linkEmailClientTimeout = 60 // seconds
-)
-
 type Server struct {
 	conf *Configuration
 
@@ -39,13 +29,6 @@ type Server struct {
 	store     sessionStore
 	db        db
 	scheduler *gocron.Scheduler
-
-	// stopCtx is cancelled by Stop, ending the goroutines that wait for link sessions.
-	stopCtx           context.Context
-	stopLinks         context.CancelFunc
-	linkSlots         chan struct{}
-	linkPollInterval  time.Duration
-	linkClientTimeout int // seconds
 }
 
 var errUnknownEmail = errors.New("Email not associated with account")
@@ -76,18 +59,12 @@ func New(conf *Configuration) (*Server, error) {
 		return nil, err
 	}
 
-	stopCtx, stopLinks := context.WithCancel(context.Background())
 	s := &Server{
-		conf:              conf,
-		irmaserv:          irmaserv,
-		store:             store,
-		db:                conf.DB,
-		scheduler:         gocron.NewScheduler(time.UTC),
-		stopCtx:           stopCtx,
-		stopLinks:         stopLinks,
-		linkSlots:         make(chan struct{}, maxPendingLinkEmails),
-		linkPollInterval:  linkEmailPollInterval,
-		linkClientTimeout: linkEmailClientTimeout,
+		conf:      conf,
+		irmaserv:  irmaserv,
+		store:     store,
+		db:        conf.DB,
+		scheduler: gocron.NewScheduler(time.UTC),
 	}
 
 	if _, err := s.scheduler.Every(10).Seconds().Do(s.store.flush); err != nil {
@@ -107,7 +84,6 @@ func New(conf *Configuration) (*Server, error) {
 }
 
 func (s *Server) Stop() {
-	s.stopLinks()
 	s.irmaserv.Stop()
 	s.scheduler.Stop()
 }
@@ -147,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 
 		// Email address linking by the app, without login
 		router.Post("/email/link", s.handleLinkEmail)
+		router.Post("/email/link/finish", s.handleFinishLinkEmail)
 
 		// Session management
 		router.Post("/checksession", s.handleCheckSession)
@@ -763,102 +740,86 @@ func (s *Server) handleAddEmail(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleLinkEmail starts one disclosure session for a keyshare attribute and an email attribute.
-// Both attributes are disclosed in a single session, so they belong to the same wallet, and
-// the email address is linked to the keyshare user once the session has finished.
+// Both attributes are disclosed in a single session, so they belong to the same wallet. The app
+// passes the returned token to handleFinishLinkEmail when the session is done.
 func (s *Server) handleLinkEmail(w http.ResponseWriter, r *http.Request) {
-	select {
-	case s.linkSlots <- struct{}{}:
-	default:
-		s.conf.Logger.Info("Too many pending sessions for linking an email address")
-		server.WriteError(w, server.ErrorTooManyRequests, "")
-		return
-	}
-
 	qr, token, frontendRequest, err := s.irmaserv.StartSession(
-		&irma.ServiceProviderRequest{
-			ClientTimeout: s.linkClientTimeout,
-			Request:       newIrmaDisclosureRequest(s.conf.KeyshareAttributes, s.conf.EmailAttributes),
-		},
+		newIrmaDisclosureRequest(s.conf.KeyshareAttributes, s.conf.EmailAttributes),
 		nil, "",
 	)
 	if err != nil {
-		<-s.linkSlots
 		s.conf.Logger.WithField("error", err).Error("Error during startup of IRMA session for linking email address")
 		keyshare.WriteError(w, err)
 		return
 	}
 
-	go s.awaitLinkEmail(token)
-
 	server.WriteJson(w, server.SessionPackage{
 		SessionPtr:      qr,
+		Token:           token,
 		FrontendRequest: frontendRequest,
 	})
 }
 
-// awaitLinkEmail links the disclosed email address once the session with the given token has
-// finished. It gives up when the session is gone or the server is stopped.
-func (s *Server) awaitLinkEmail(token irma.RequestorToken) {
-	defer func() { <-s.linkSlots }()
-
-	ticker := time.NewTicker(s.linkPollInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-s.stopCtx.Done():
-			return
-		case <-ticker.C:
-		}
-
-		result, err := s.irmaserv.GetSessionResult(token)
-		if _, unknown := err.(*irmaserver.UnknownSessionError); unknown || (err == nil && result == nil) {
-			s.conf.Logger.Info("Session for linking email address is gone")
-			return
-		}
-		if err != nil {
-			s.conf.Logger.WithField("error", err).Warn("Could not get result of session for linking email address")
-			continue
-		}
-		if !result.Status.Finished() {
-			continue
-		}
-
-		err = s.processLinkEmailResult(s.stopCtx, result)
-		if err != nil {
-			s.conf.Logger.WithField("error", err).Warn("Could not link email address")
-		}
-		if err == keyshare.ErrDB {
-			// The app already shows the disclosure as done, so retry while the result is kept.
-			continue
-		}
+func (s *Server) handleFinishLinkEmail(w http.ResponseWriter, r *http.Request) {
+	var body string
+	if err := server.ParseBody(r, &body); err != nil {
+		server.WriteError(w, server.ErrorInvalidRequest, err.Error())
 		return
 	}
+	token, err := irma.ParseRequestorToken(body)
+	if err != nil {
+		server.WriteError(w, server.ErrorInvalidRequest, err.Error())
+		return
+	}
+
+	result, err := s.irmaserv.GetSessionResult(token)
+	if _, unknown := err.(*irmaserver.UnknownSessionError); unknown {
+		server.WriteError(w, server.ErrorSessionUnknown, "")
+		return
+	}
+	if err != nil {
+		s.conf.Logger.WithField("error", err).Error("Could not get result of session for linking email address")
+		server.WriteError(w, server.ErrorInternal, "")
+		return
+	}
+
+	if err := s.processLinkEmailResult(r.Context(), result); err != nil {
+		server.WriteResponse(w, nil, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) processLinkEmailResult(ctx context.Context, result *server.SessionResult) error {
+func (s *Server) processLinkEmailResult(ctx context.Context, result *server.SessionResult) *irma.RemoteError {
 	if result.Status != irma.ServerStatusDone {
-		return nil
+		return server.RemoteError(server.ErrorUnexpectedRequest, "session is not done")
 	}
 	if result.ProofStatus != irma.ProofStatusValid {
-		return errors.New("received invalid keyshare or email attribute")
+		s.conf.Logger.Info("received invalid keyshare or email attribute")
+		return server.RemoteError(server.ErrorInvalidProofs, "")
 	}
+	// The token comes from the client, so check that this was a session for linking an email address.
 	if len(result.Disclosed) != 2 || len(result.Disclosed[0]) != 1 || len(result.Disclosed[1]) != 1 {
-		return errors.New("unexpected disclosure in session for linking email address")
+		return server.RemoteError(server.ErrorUnexpectedRequest, "not a session for linking an email address")
 	}
 
-	username := result.Disclosed[0][0].RawValue
-	email := result.Disclosed[1][0].RawValue
+	username, email := result.Disclosed[0][0].RawValue, result.Disclosed[1][0].RawValue
 	if username == nil || email == nil {
-		return errors.New("missing value in session for linking email address")
+		return server.RemoteError(server.ErrorAttributesMissing, "")
 	}
 
 	id, err := s.db.userIDByUsername(ctx, *username)
-	if err != nil {
-		return err
+	if err == keyshare.ErrUserNotFound {
+		return server.RemoteError(server.ErrorUserNotRegistered, "")
 	}
-
-	return s.db.addEmail(ctx, id, *email)
+	if err == nil {
+		err = s.db.addEmail(ctx, id, *email)
+	}
+	if err != nil {
+		s.conf.Logger.WithField("error", err).Error("Could not link email address to user")
+		return server.RemoteError(server.ErrorInternal, "")
+	}
+	return nil
 }
 
 func (s *Server) sessionMiddleware(next http.Handler) http.Handler {

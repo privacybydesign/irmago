@@ -68,12 +68,23 @@ Returns:     session pointer
 POST /email/link
 Arguments:   none
 Description: Starts session in which the app discloses its keyshare attribute and an email attribute
-             together. Needs no login and sets no cookie. Once the session has finished successfully,
-             the email address is linked to the keyshare user that was disclosed, as /email/add does.
-             The app must open the session within a minute. The linking is done by the server
-             instance that started the session, so it is lost if that instance stops before that.
-Returns:     session pointer, or 429 when 1000 of these sessions are waiting to finish at this
-             instance. There is no limit per client: set one in the reverse proxy.
+             together. Needs no login and sets no cookie. After the session, /email/link/finish needs
+             to be called to link the email address. There is no limit per client: set one in the
+             reverse proxy.
+Returns:     session pointer, and the token to pass to /email/link/finish
+
+POST /email/link/finish
+Arguments:   token as request body
+Description: Links the email address that was disclosed in a finished session of /email/link to the
+             keyshare user that was disclosed, as /email/add does. Can be repeated with the same
+             token for as long as the session result is kept (5 minutes by default).
+Returns:     204 when the email address is linked, errors otherwise:
+             SESSION_UNKNOWN (400) the token is unknown or expired
+             UNEXPECTED_REQUEST (403) the session is not done, or was cancelled or timed out
+             INVALID_PROOFS (400) the disclosed attributes are not valid
+             ATTRIBUTES_MISSING (400) a disclosed attribute has no value
+             USER_NOT_REGISTERED (403) the keyshare user is not known
+             INTERNAL_ERROR (500) something went wrong at the server, the app can try again
 
 POST /email/remove
 Arguments:   none
