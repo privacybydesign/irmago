@@ -776,8 +776,8 @@ func (s *Server) handleLinkEmail(w http.ResponseWriter, r *http.Request) {
 
 	qr, token, frontendRequest, err := s.irmaserv.StartSession(
 		&irma.ServiceProviderRequest{
-			RequestorBaseRequest: irma.RequestorBaseRequest{ClientTimeout: s.linkClientTimeout},
-			Request:              newIrmaDisclosureRequest(s.conf.KeyshareAttributes, s.conf.EmailAttributes),
+			ClientTimeout: s.linkClientTimeout,
+			Request:       newIrmaDisclosureRequest(s.conf.KeyshareAttributes, s.conf.EmailAttributes),
 		},
 		nil, "",
 	)
