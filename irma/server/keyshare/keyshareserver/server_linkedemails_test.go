@@ -81,9 +81,8 @@ func TestLinkedEmails(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.AddUser(context.Background(), &User{Username: "otheruser", Secrets: UserSecrets(otherSecrets)}))
 	test.HTTPPost(t, nil, "http://localhost:8080/api/v1/users/verify/pin",
-		marshalJSON(t, irma.KeyshareAuthResponse{KeyshareAuthResponseData: irma.KeyshareAuthResponseData{
-			Username: "otheruser", Pin: linkedEmailsTestPin,
-		}}), nil,
+		marshalJSON(t, irma.KeyshareAuthResponse{
+			Username: "otheruser", Pin: linkedEmailsTestPin}), nil,
 		200, &status,
 	)
 	require.Equal(t, "success", status.Status)
@@ -128,9 +127,7 @@ func TestLinkedEmails(t *testing.T) {
 
 	// Token from before a PIN change
 	changePin, err := jwt.NewWithClaims(jwt.SigningMethodES256, irma.KeyshareChangePinClaims{
-		KeyshareChangePinData: irma.KeyshareChangePinData{
-			Username: "testusername", OldPin: linkedEmailsTestPin, NewPin: "newpin",
-		},
+		Username: "testusername", OldPin: linkedEmailsTestPin, NewPin: "newpin",
 	}).SignedString(sk)
 	require.NoError(t, err)
 	test.HTTPPost(t, nil, "http://localhost:8080/api/v1/users/change/pin",
