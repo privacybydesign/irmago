@@ -1,9 +1,11 @@
 package irmaclient
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 
 	"github.com/privacybydesign/irmago/internal/keysharecore"
@@ -105,6 +107,77 @@ func TestKeyshareChallengeResponseUpgrade(t *testing.T) {
 	// check PIN again using challenge-response
 	kss.token = "" // clear auth token we got from upgrading to challenge-response
 	verifyPin(t, client)
+}
+
+func TestKeyshareLinkedEmails(t *testing.T) {
+	schemeID := irma.NewSchemeManagerIdentifier("test")
+	ks := testkeyshare.StartKeyshareServerWithDB(t, irma.Logger, schemeID, 0)
+	defer ks.Stop()
+	expected := []irma.KeyshareLinkedEmail{{Email: "a@example.com"}, {Email: "b@example.com", DeleteInProgress: true}}
+	ks.DB.LinkedEmails = map[string][]irma.KeyshareLinkedEmail{"testusername": expected, "legacyuser": expected}
+
+	storage, client, handler := parseStorage(t)
+	defer client.Close()
+	defer storage.Close()
+	kss := client.keyshareServers[schemeID]
+
+	var logs bytes.Buffer
+	level, out := irma.Logger.GetLevel(), irma.Logger.Out
+	irma.Logger.SetLevel(logrus.TraceLevel)
+	irma.Logger.SetOutput(&logs)
+	defer func() {
+		irma.Logger.SetLevel(level)
+		irma.Logger.SetOutput(out)
+	}()
+
+	requirePinThenEmails := func() {
+		_, err := client.KeyshareLinkedEmails(schemeID)
+		require.ErrorIs(t, err, ErrKeysharePinRequired)
+		verifyPin(t, client)
+		emails, err := client.KeyshareLinkedEmails(schemeID)
+		require.NoError(t, err)
+		require.Equal(t, expected, emails)
+	}
+
+	kss.token = ""
+	requirePinThenEmails()
+
+	// A token that looks valid to us but that the server refuses, as it is from before a PIN change
+	oldToken := kss.token
+	client.KeyshareChangePin("12345", "54321")
+	require.NoError(t, <-handler.c)
+	kss.token = oldToken
+	_, err := client.KeyshareLinkedEmails(schemeID)
+	require.ErrorIs(t, err, ErrKeysharePinRequired)
+
+	// An existing user without a registered public key: entering the PIN registers it
+	kss.Username = "legacyuser"
+	kss.token = ""
+	kss.ChallengeResponse = false
+	requirePinThenEmails()
+	require.True(t, kss.ChallengeResponse)
+	checkChallengeResponseEnforced(t, kss)
+
+	_, err = client.KeyshareLinkedEmails(irma.NewSchemeManagerIdentifier("test2"))
+	require.ErrorContains(t, err, "not enrolled")
+
+	require.Contains(t, logs.String(), "users/emails")
+	require.NotContains(t, logs.String(), "example.com")
+}
+
+// A failure must be an error, and not look like an account without linked email addresses.
+func TestKeyshareLinkedEmailsServerFailure(t *testing.T) {
+	schemeID := irma.NewSchemeManagerIdentifier("test")
+	ks := testkeyshare.StartKeyshareServer(t, irma.Logger, schemeID, 0)
+	storage, client, _ := parseStorage(t)
+	defer client.Close()
+	defer storage.Close()
+	verifyPin(t, client)
+	ks.Stop()
+
+	_, err := client.KeyshareLinkedEmails(schemeID)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrKeysharePinRequired)
 }
 
 func TestKeyshareAuthentication(t *testing.T) {

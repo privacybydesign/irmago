@@ -3,6 +3,7 @@ package irmaclient
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -1229,6 +1230,43 @@ func (client *IrmaClient) KeyshareVerifyPin(
 		client.ensureKeyshareAttributeValid(pin, kss, transport)
 	}
 	return success, tries, blocked, err
+}
+
+// ErrKeysharePinRequired means that the keyshare server only answers after the user has entered
+// their PIN: call KeyshareVerifyPin, and then retry.
+var ErrKeysharePinRequired = errors.New("keyshare server requires PIN verification")
+
+// KeyshareLinkedEmails returns the email addresses that are linked to the user's account at the
+// keyshare server of the specified scheme. It uses the token of the last successful PIN
+// verification, and returns ErrKeysharePinRequired if there is none or it is no longer valid.
+// On any other error it is unknown whether email addresses are linked. The result is not stored.
+func (client *IrmaClient) KeyshareLinkedEmails(schemeID irma.SchemeManagerIdentifier) ([]irma.KeyshareLinkedEmail, error) {
+	scheme := client.Configuration.SchemeManagers[schemeID]
+	kss := client.keyshareServers[schemeID]
+	if scheme == nil || kss == nil {
+		return nil, errors.Errorf("not enrolled to keyshare server of scheme %s", schemeID)
+	}
+	if !kss.tokenValid(client.Configuration) {
+		return nil, ErrKeysharePinRequired
+	}
+
+	transport := irma.NewHTTPTransport(scheme.KeyshareServer, !client.Preferences.DeveloperMode)
+	transport.SetHeader(kssUsernameHeader, kss.Username)
+	transport.SetHeader(kssAuthHeader, kss.token)
+	// Not transport.Get(), because that logs the response, and with it the email addresses.
+	bts, err := transport.GetBytes("api/v2/users/emails")
+	if err != nil {
+		if serr, ok := err.(*irma.SessionError); ok && serr.RemoteStatus == http.StatusForbidden {
+			return nil, ErrKeysharePinRequired
+		}
+		return nil, err
+	}
+
+	var emails []irma.KeyshareLinkedEmail
+	if err = json.Unmarshal(bts, &emails); err != nil {
+		return nil, &irma.SessionError{ErrorType: irma.ErrorServerResponse, Err: err}
+	}
+	return emails, nil
 }
 
 func (client *IrmaClient) KeyshareChangePin(oldPin string, newPin string) {

@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 
 	"github.com/privacybydesign/irmago/internal/keysharecore"
+	"github.com/privacybydesign/irmago/irma"
 
 	"github.com/go-errors/errors"
 )
@@ -52,6 +53,10 @@ type DB interface {
 
 	// Store email verification tokens on registration
 	addEmailVerification(ctx context.Context, user *User, emailAddress, token string, validity int) error
+
+	// linkedEmails returns the email addresses linked to the user's account, including those
+	// scheduled for deletion.
+	linkedEmails(ctx context.Context, user *User) ([]irma.KeyshareLinkedEmail, error)
 }
 
 // UserSecrets is a keysharecore.UserSecrets with DB (un)marshaling methods.
