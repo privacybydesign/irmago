@@ -1195,7 +1195,7 @@ func (client *IrmaClient) keyshareEnrollWorker(managerID irma.SchemeManagerIdent
 		},
 		resultErr: make(chan error),
 	}
-	client.newQrSession(qr, handler)
+	client.newQrSession(qr, handler, nil)
 	go func() {
 		err := <-handler.resultErr
 		if err != nil {
@@ -1463,7 +1463,7 @@ func (client *IrmaClient) ensureKeyshareAttributeValid(pin string, kss *keyshare
 			pin:       pin,
 			resultErr: make(chan error),
 		}
-		client.newQrSession(qr, handler)
+		client.newQrSession(qr, handler, nil)
 		if err := <-handler.resultErr; err != nil {
 			client.reportError(err)
 			return
