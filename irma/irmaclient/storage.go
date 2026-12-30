@@ -297,11 +297,12 @@ func (s *storage) LoadKeyshareServers() (ksses map[irma.SchemeManagerIdentifier]
 	if err != nil {
 		return
 	}
+	snapshot := s.Configuration.Snapshot()
 	for schemeID := range ksses {
-		if schemeManager, ok := s.Configuration.Snapshot().SchemeManagers[schemeID]; !ok || !schemeManager.Distributed() {
+		if schemeManager, ok := snapshot.SchemeManagers[schemeID]; !ok || !schemeManager.Distributed() {
 			return nil, errors.Errorf("scheme %s not known in configuration", schemeManager.Identifier())
 		}
-		if _, ok := s.Configuration.Snapshot().DisabledSchemeManagers[schemeID]; ok {
+		if _, ok := snapshot.DisabledSchemeManagers[schemeID]; ok {
 			return nil, errors.Errorf("scheme %s is disabled", schemeID)
 		}
 	}
@@ -458,22 +459,23 @@ func (s *storage) decryptLog(encryptedLog []byte) (*LogEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	snapshot := s.Configuration.Snapshot()
 	if sr != nil {
 		for schemeID := range sr.Identifiers().SchemeManagers {
-			if _, ok := s.Configuration.Snapshot().DisabledSchemeManagers[schemeID]; ok {
+			if _, ok := snapshot.DisabledSchemeManagers[schemeID]; ok {
 				return nil, errors.Errorf("scheme %s is disabled", schemeID)
 			}
-			if _, ok := s.Configuration.Snapshot().SchemeManagers[schemeID]; !ok {
+			if _, ok := snapshot.SchemeManagers[schemeID]; !ok {
 				return nil, errors.Errorf("scheme %s not known in configuration", schemeID)
 			}
 		}
 	}
 	for credID := range log.Removed {
 		schemeID := credID.SchemeManagerIdentifier()
-		if _, ok := s.Configuration.Snapshot().DisabledSchemeManagers[schemeID]; ok {
+		if _, ok := snapshot.DisabledSchemeManagers[schemeID]; ok {
 			return nil, errors.Errorf("scheme %s is disabled", schemeID)
 		}
-		if _, ok := s.Configuration.Snapshot().SchemeManagers[schemeID]; !ok {
+		if _, ok := snapshot.SchemeManagers[schemeID]; !ok {
 			return nil, errors.Errorf("scheme %s not known in configuration", schemeID)
 		}
 	}

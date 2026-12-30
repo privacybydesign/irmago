@@ -326,6 +326,7 @@ func (conf *Configuration) ParseOrRestoreFolder() (rerr error) {
 		return err
 	}
 
+	// Each read below takes a new snapshot: reinstalling a scheme changes the configuration
 	for id := range conf.Snapshot().DisabledSchemeManagers {
 		if err = conf.reinstallScheme(conf.Snapshot().SchemeManagers[id]); err != nil {
 			rerr = err
@@ -435,7 +436,8 @@ func (conf *Configuration) PublicKeyIndices(issuerid IssuerIdentifier) (i []uint
 func (conf *Configuration) ValidateKeys() error {
 	const expiryBoundary = int64(time.Hour/time.Second) * 24 * 31 // 1 month, TODO make configurable
 
-	for issuerid, issuer := range conf.Snapshot().Issuers {
+	snapshot := conf.Snapshot()
+	for issuerid, issuer := range snapshot.Issuers {
 		if err := conf.parseKeysFolder(issuerid); err != nil {
 			return err
 		}
@@ -465,7 +467,7 @@ func (conf *Configuration) ValidateKeys() error {
 
 		// Check that the current public key supports enough attributes for all credential types
 		// issued by this issuer
-		for id, typ := range conf.Snapshot().CredentialTypes {
+		for id, typ := range snapshot.CredentialTypes {
 			if id.IssuerIdentifier() != issuerid {
 				continue
 			}
@@ -537,9 +539,10 @@ func (conf *Configuration) ContainsAttributeType(attr AttributeTypeIdentifier) b
 
 // ContainsCredentialType checks if the configuration contains the specified credential type.
 func (conf *Configuration) ContainsCredentialType(cred CredentialTypeIdentifier) bool {
-	return conf.Snapshot().SchemeManagers[cred.IssuerIdentifier().SchemeManagerIdentifier()] != nil &&
-		conf.Snapshot().Issuers[cred.IssuerIdentifier()] != nil &&
-		conf.Snapshot().CredentialTypes[cred] != nil
+	snapshot := conf.Snapshot()
+	return snapshot.SchemeManagers[cred.IssuerIdentifier().SchemeManagerIdentifier()] != nil &&
+		snapshot.Issuers[cred.IssuerIdentifier()] != nil &&
+		snapshot.CredentialTypes[cred] != nil
 }
 
 // CredentialTypeDeprecated reports whether the scheme no longer issues the credential
@@ -547,7 +550,8 @@ func (conf *Configuration) ContainsCredentialType(cred CredentialTypeIdentifier)
 // type can still be held and disclosed, but no longer obtained. A DeprecatedSince in
 // the future is not in effect yet. Unknown credential types are not deprecated.
 func (conf *Configuration) CredentialTypeDeprecated(cred CredentialTypeIdentifier) bool {
-	credType := conf.Snapshot().CredentialTypes[cred]
+	snapshot := conf.Snapshot()
+	credType := snapshot.CredentialTypes[cred]
 	if credType == nil {
 		return false
 	}
@@ -555,7 +559,7 @@ func (conf *Configuration) CredentialTypeDeprecated(cred CredentialTypeIdentifie
 	if since := credType.DeprecatedSince; !since.IsZero() && since.Before(now) {
 		return true
 	}
-	issuer := conf.Snapshot().Issuers[credType.IssuerIdentifier()]
+	issuer := snapshot.Issuers[credType.IssuerIdentifier()]
 	return issuer != nil && !issuer.DeprecatedSince.IsZero() && issuer.DeprecatedSince.Before(now)
 }
 
@@ -565,8 +569,9 @@ func (conf *Configuration) addReverseHash(credid CredentialTypeIdentifier) {
 }
 
 func (conf *Configuration) hashToCredentialType(hash []byte) *CredentialType {
-	if str, exists := conf.Snapshot().reverseHashes[base64.StdEncoding.EncodeToString(hash)]; exists {
-		return conf.Snapshot().CredentialTypes[str]
+	snapshot := conf.Snapshot()
+	if str, exists := snapshot.reverseHashes[base64.StdEncoding.EncodeToString(hash)]; exists {
+		return snapshot.CredentialTypes[str]
 	}
 	return nil
 }
@@ -665,6 +670,7 @@ func validateDemoPrefix(ts TranslatedString, langs []string) error {
 }
 
 func (conf *Configuration) checkCredentialTypes(session SessionRequest, missing *IrmaIdentifierSet, requiredMissing *IrmaIdentifierSet) {
+	snapshot := conf.Snapshot()
 	var typ *CredentialType
 	var contains bool
 
@@ -672,7 +678,7 @@ func (conf *Configuration) checkCredentialTypes(session SessionRequest, missing 
 	case *IssuanceRequest:
 		for _, credreq := range s.Credentials {
 			// First check if we have this credential type
-			typ, contains = conf.Snapshot().CredentialTypes[credreq.CredentialTypeID]
+			typ, contains = snapshot.CredentialTypes[credreq.CredentialTypeID]
 			if !contains {
 				missing.CredentialTypes[credreq.CredentialTypeID] = struct{}{}
 				continue
@@ -698,7 +704,7 @@ func (conf *Configuration) checkCredentialTypes(session SessionRequest, missing 
 
 	_ = session.Disclosure().Disclose.Iterate(func(attr *AttributeRequest) error {
 		credid := attr.Type.CredentialTypeIdentifier()
-		if typ, contains = conf.Snapshot().CredentialTypes[credid]; !contains {
+		if typ, contains = snapshot.CredentialTypes[credid]; !contains {
 			missing.CredentialTypes[credid] = struct{}{}
 			return nil
 		}

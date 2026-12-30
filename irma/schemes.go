@@ -172,6 +172,7 @@ func (conf *Configuration) AutoUpdateSchemes(interval int) error {
 }
 
 func (conf *Configuration) UpdateSchemes() error {
+	// Each loop takes a new snapshot: the loops themselves change the configuration
 	for _, scheme := range conf.Snapshot().SchemeManagers {
 		if err := conf.UpdateScheme(scheme, nil); err != nil {
 			return err

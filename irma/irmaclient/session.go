@@ -702,10 +702,11 @@ func (session *session) IsInteractive() bool {
 // Distributed returns whether or not this session involves a keyshare server.
 func (session *session) Distributed() bool {
 	var smi irma.SchemeManagerIdentifier
+	snapshot := session.client.Configuration.Snapshot()
 	if session.Action == irma.ActionIssuing {
 		for _, credreq := range session.request.(*irma.IssuanceRequest).Credentials {
 			smi = credreq.CredentialTypeID.IssuerIdentifier().SchemeManagerIdentifier()
-			if session.client.Configuration.Snapshot().SchemeManagers[smi].Distributed() {
+			if snapshot.SchemeManagers[smi].Distributed() {
 				return true
 			}
 		}
@@ -718,7 +719,7 @@ func (session *session) Distributed() bool {
 	for _, attrlist := range session.choice.Attributes {
 		for _, ai := range attrlist {
 			smi = ai.Type.CredentialTypeIdentifier().IssuerIdentifier().SchemeManagerIdentifier()
-			if session.client.Configuration.Snapshot().SchemeManagers[smi].Distributed() {
+			if snapshot.SchemeManagers[smi].Distributed() {
 				return true
 			}
 		}

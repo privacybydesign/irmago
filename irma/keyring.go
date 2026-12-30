@@ -363,7 +363,8 @@ func (p *privateKeyRingMerge) Iterate(id IssuerIdentifier, f func(sk *gabikeys.P
 }
 
 func validatePrivateKey(issuerid IssuerIdentifier, sk *gabikeys.PrivateKey, conf *Configuration) error {
-	if _, ok := conf.Snapshot().Issuers[issuerid]; !ok {
+	snapshot := conf.Snapshot()
+	if _, ok := snapshot.Issuers[issuerid]; !ok {
 		return errors.Errorf("Private key %d of issuer %s belongs to an unknown issuer", sk.Counter, issuerid.String())
 	}
 	pk, err := conf.PublicKey(issuerid, sk.Counter)
@@ -378,7 +379,7 @@ func validatePrivateKey(issuerid IssuerIdentifier, sk *gabikeys.PrivateKey, conf
 	}
 	if sk.RevocationSupported() != pk.RevocationSupported() {
 		msg := fmt.Sprintf("revocation support of private key %d of issuer %s is not consistent with corresponding public key", sk.Counter, common.SanitizeForLog(issuerid.String()))
-		if conf.Snapshot().SchemeManagers[issuerid.SchemeManagerIdentifier()].Demo {
+		if snapshot.SchemeManagers[issuerid.SchemeManagerIdentifier()].Demo {
 			Logger.Warn(msg)
 		} else {
 			return errors.New(msg)

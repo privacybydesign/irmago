@@ -106,10 +106,11 @@ func verifyIrmaConfiguration(path string, verbose bool) error {
 	if err := conf.ValidateKeys(); err != nil {
 		return err
 	}
-	if len(conf.Snapshot().SchemeManagers) == 0 {
+	snapshot := conf.Snapshot()
+	if len(snapshot.SchemeManagers) == 0 {
 		return errors.New("Specified folder doesn't contain any schemes")
 	}
-	for id := range conf.Snapshot().SchemeManagers {
+	for id := range snapshot.SchemeManagers {
 		if err := checkCardTemplates(filepath.Join(path, id.Name()), true); err != nil {
 			return err
 		}

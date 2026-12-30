@@ -116,8 +116,9 @@ func newKeyshareSession(
 		}
 	}
 
+	snapshot := client.Configuration.Snapshot()
 	for managerID := range schemeIDs {
-		if client.Configuration.Snapshot().SchemeManagers[managerID].Distributed() {
+		if snapshot.SchemeManagers[managerID].Distributed() {
 			ksscount++
 			if _, enrolled := client.keyshareServers[managerID]; !enrolled {
 				err := errors.New("Not enrolled to keyshare server of scheme manager " + managerID.String())
@@ -144,7 +145,7 @@ func newKeyshareSession(
 	}
 
 	for managerID := range schemeIDs {
-		scheme := ks.client.Configuration.Snapshot().SchemeManagers[managerID]
+		scheme := snapshot.SchemeManagers[managerID]
 		if !scheme.Distributed() {
 			continue
 		}
@@ -345,13 +346,14 @@ func (ks *keyshareSession) verifyPinAttempt(pin string) (
 func (ks *keyshareSession) GetCommitments() {
 	pkids := map[irma.SchemeManagerIdentifier][]*irma.PublicKeyIdentifier{}
 	commitments := map[irma.PublicKeyIdentifier]*gabi.ProofPCommitment{}
+	snapshot := ks.client.Configuration.Snapshot()
 
 	// For each scheme manager, build a list of public keys under this manager
 	// that we will use in the keyshare protocol with the keyshare server of this manager
 	for _, builder := range ks.builders {
 		pk := builder.PublicKey()
 		managerID := irma.NewIssuerIdentifier(pk.Issuer).SchemeManagerIdentifier()
-		if !ks.client.Configuration.Snapshot().SchemeManagers[managerID].Distributed() {
+		if !snapshot.SchemeManagers[managerID].Distributed() {
 			continue
 		}
 		if _, contains := pkids[managerID]; !contains {
@@ -363,7 +365,7 @@ func (ks *keyshareSession) GetCommitments() {
 	// Now inform each keyshare server of with respect to which public keys
 	// we want them to send us commitments
 	for managerID := range ks.schemeIDs {
-		if !ks.client.Configuration.Snapshot().SchemeManagers[managerID].Distributed() {
+		if !snapshot.SchemeManagers[managerID].Distributed() {
 			continue
 		}
 

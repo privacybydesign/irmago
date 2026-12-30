@@ -975,11 +975,12 @@ func (client *IrmaClient) IssuanceProofBuilders(
 		}
 	}
 
+	snapshot := client.Configuration.Snapshot()
 	for _, futurecred := range request.Credentials {
 		var pk *gabikeys.PublicKey
 		keyID := futurecred.PublicKeyIdentifier()
 		schemeID := keyID.Issuer.SchemeManagerIdentifier()
-		distributed := client.Configuration.Snapshot().SchemeManagers[schemeID].Distributed()
+		distributed := snapshot.SchemeManagers[schemeID].Distributed()
 		var keyshareP *big.Int
 		var present bool
 		if distributed {
@@ -993,7 +994,7 @@ func (client *IrmaClient) IssuanceProofBuilders(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		credtype := client.Configuration.Snapshot().CredentialTypes[futurecred.CredentialTypeID]
+		credtype := snapshot.CredentialTypes[futurecred.CredentialTypeID]
 		credBuilder, err := gabi.NewCredentialBuilder(pk, request.GetContext(),
 			client.secretkey.Key, issuerProofNonce, keyshareP, credtype.RandomBlindAttributeIndices())
 		if err != nil {

@@ -198,11 +198,13 @@ func (pl ProofList) VerifyProofs(
 		return false, nil, errors.New("Insufficient public keys to verify the proofs")
 	}
 
+	snapshot := configuration.Snapshot()
+
 	// Compute slice to inform gabi of which proofs should be verified to share the same secret key
 	keyshareServers := make([]string, len(pl))
 	for i := range pl {
 		schemeID := NewIssuerIdentifier(publickeys[i].Issuer).SchemeManagerIdentifier()
-		if !configuration.Snapshot().SchemeManagers[schemeID].Distributed() {
+		if !snapshot.SchemeManagers[schemeID].Distributed() {
 			keyshareServers[i] = "." // dummy value: no IRMA scheme will ever have this name
 		} else {
 			keyshareServers[i] = schemeID.Name()
@@ -218,7 +220,7 @@ func (pl ProofList) VerifyProofs(
 	if issuanceRequest, ok := request.(*IssuanceRequest); ok {
 		blinds := make([][]int, 0, len(issuanceRequest.Credentials))
 		for _, cred := range issuanceRequest.Credentials {
-			credtype := configuration.Snapshot().CredentialTypes[cred.CredentialTypeID]
+			credtype := snapshot.CredentialTypes[cred.CredentialTypeID]
 			if credtype == nil {
 				return false, nil, errors.New("Received unknown credential type")
 			}

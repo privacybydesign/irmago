@@ -27,8 +27,9 @@ func deprecationTestPast() irma.Timestamp {
 
 func TestCredentialInfoListToSchemaless_Deprecated(t *testing.T) {
 	conf := loadTestIrmaConfiguration(t)
-	credType := conf.Snapshot().CredentialTypes[deprecationTestFullName]
-	issuer := conf.Snapshot().Issuers[credType.IssuerIdentifier()]
+	snapshot := conf.Snapshot()
+	credType := snapshot.CredentialTypes[deprecationTestFullName]
+	issuer := snapshot.Issuers[credType.IssuerIdentifier()]
 	credType.IssueURL = &deprecationTestIssueURL
 	info := idemixCredentialInfo(t, conf, fullNameRequest(map[string]string{
 		"firstnames": "Barry",
@@ -86,10 +87,10 @@ func TestGetCredentialStore_LeavesOutDeprecatedTypes(t *testing.T) {
 	client := newClientOnFreshStorage(t)()
 	defer client.Close()
 
-	conf := client.irmaClient.Configuration
+	snapshot := client.irmaClient.Configuration.Snapshot()
 	for _, id := range []irma.CredentialTypeIdentifier{deprecationTestFullName, deprecationTestStudent} {
-		conf.Snapshot().CredentialTypes[id].IsInCredentialStore = true
-		conf.Snapshot().CredentialTypes[id].IssueURL = &deprecationTestIssueURL
+		snapshot.CredentialTypes[id].IsInCredentialStore = true
+		snapshot.CredentialTypes[id].IssueURL = &deprecationTestIssueURL
 	}
 
 	storeIds := func(t *testing.T) []string {
@@ -104,10 +105,10 @@ func TestGetCredentialStore_LeavesOutDeprecatedTypes(t *testing.T) {
 
 	require.ElementsMatch(t, []string{deprecationTestFullName.String(), deprecationTestStudent.String()}, storeIds(t))
 
-	conf.Snapshot().CredentialTypes[deprecationTestStudent].DeprecatedSince = deprecationTestPast()
+	snapshot.CredentialTypes[deprecationTestStudent].DeprecatedSince = deprecationTestPast()
 	require.ElementsMatch(t, []string{deprecationTestFullName.String()}, storeIds(t))
 
-	conf.Snapshot().Issuers[conf.Snapshot().CredentialTypes[deprecationTestFullName].IssuerIdentifier()].DeprecatedSince = deprecationTestPast()
+	snapshot.Issuers[snapshot.CredentialTypes[deprecationTestFullName].IssuerIdentifier()].DeprecatedSince = deprecationTestPast()
 	require.Empty(t, storeIds(t))
 }
 

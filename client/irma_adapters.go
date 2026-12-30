@@ -227,9 +227,11 @@ func (client *Client) rawLogEntryToLogInfo(entry *irmaclient.LogEntry) (clientmo
 		}, nil
 	}
 
+	snapshot := client.GetIrmaConfiguration().Snapshot()
+
 	// resolve the image for an irma session
 	if requestor != nil && requestor.Logo != nil {
-		requestorScheme, ok := client.GetIrmaConfiguration().Snapshot().RequestorSchemes[requestor.ID.RequestorSchemeIdentifier()]
+		requestorScheme, ok := snapshot.RequestorSchemes[requestor.ID.RequestorSchemeIdentifier()]
 		if ok && requestorScheme != nil {
 			path := requestor.ResolveLogoPath(requestorScheme)
 			requestor.LogoPath = &path
@@ -310,7 +312,7 @@ func (client *Client) rawLogEntryToLogInfo(entry *irmaclient.LogEntry) (clientmo
 			// The removed credential's type may not be in the configuration — that
 			// is what made it a ProblematicCredential worth deleting. Its log entry
 			// then carries only the identifiers; the activity log must still render.
-			credTypeInfo := irmaConfig.Snapshot().CredentialTypes[credentialTypeId]
+			credTypeInfo := snapshot.CredentialTypes[credentialTypeId]
 			if credTypeInfo == nil {
 				removedCreds = append(removedCreds, clientmodels.LogCredential{
 					CredentialId: credentialTypeId.String(),
@@ -321,7 +323,7 @@ func (client *Client) rawLogEntryToLogInfo(entry *irmaclient.LogEntry) (clientmo
 				})
 				continue
 			}
-			issuer := irmaConfig.Snapshot().Issuers[credTypeInfo.IssuerIdentifier()]
+			issuer := snapshot.Issuers[credTypeInfo.IssuerIdentifier()]
 
 			attributes := []clientmodels.Attribute{}
 			for _, atType := range sortedAttributeTypes(credTypeInfo.AttributeTypes) {
@@ -381,9 +383,10 @@ func disclosedAttributesToLogCredentials(irmaConfig *irma.Configuration, attribu
 	}
 
 	result := []clientmodels.LogCredential{}
+	snapshot := irmaConfig.Snapshot()
 	for credTypeId, disclosedByName := range grouped {
-		credTypeInfo := irmaConfig.Snapshot().CredentialTypes[credTypeId]
-		issuer := irmaConfig.Snapshot().Issuers[credTypeInfo.IssuerIdentifier()]
+		credTypeInfo := snapshot.CredentialTypes[credTypeId]
+		issuer := snapshot.Issuers[credTypeInfo.IssuerIdentifier()]
 
 		// Build attributes in display order, only for those that were disclosed
 		attributes := []clientmodels.Attribute{}
@@ -423,14 +426,15 @@ func disclosedAttributesToLogCredentials(irmaConfig *irma.Configuration, attribu
 // issuedCredentialsToLogCredentials converts an IRMA credential info list to LogCredential list.
 func issuedCredentialsToLogCredentials(irmaConfig *irma.Configuration, creds irma.CredentialInfoList, locale string) ([]clientmodels.LogCredential, error) {
 	result := []clientmodels.LogCredential{}
+	snapshot := irmaConfig.Snapshot()
 	for _, cred := range creds {
 		if cred == nil {
 			continue
 		}
 
 		credTypeId := cred.Identifier()
-		credTypeInfo := irmaConfig.Snapshot().CredentialTypes[credTypeId]
-		issuer := irmaConfig.Snapshot().Issuers[credTypeInfo.IssuerIdentifier()]
+		credTypeInfo := snapshot.CredentialTypes[credTypeId]
+		issuer := snapshot.Issuers[credTypeInfo.IssuerIdentifier()]
 
 		formats := []clientmodels.CredentialFormat{clientmodels.Format_Idemix}
 		if cred.InstanceCount != nil && *cred.InstanceCount > 0 {
@@ -475,10 +479,11 @@ func issuedCredentialsToLogCredentials(irmaConfig *irma.Configuration, creds irm
 // enriched with display metadata from irmaConfig.
 func openid4vpCredentialLogsToLogCredentials(irmaConfig *irma.Configuration, logs []irmaclient.CredentialLog, locale string) []clientmodels.LogCredential {
 	result := []clientmodels.LogCredential{}
+	snapshot := irmaConfig.Snapshot()
 	for _, log := range logs {
 		credTypeId := irma.NewCredentialTypeIdentifier(log.CredentialType)
-		credTypeInfo := irmaConfig.Snapshot().CredentialTypes[credTypeId]
-		issuer := irmaConfig.Snapshot().Issuers[credTypeInfo.IssuerIdentifier()]
+		credTypeInfo := snapshot.CredentialTypes[credTypeId]
+		issuer := snapshot.Issuers[credTypeInfo.IssuerIdentifier()]
 
 		formats := make([]clientmodels.CredentialFormat, len(log.Formats))
 		for i, f := range log.Formats {

@@ -17,7 +17,8 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 	locale := client.locale()
 	result := []*clientmodels.CredentialStoreItem{}
 
-	for _, cred := range irmaConfig.Snapshot().CredentialTypes {
+	snapshot := irmaConfig.Snapshot()
+	for _, cred := range snapshot.CredentialTypes {
 		if !cred.IsInCredentialStore {
 			continue
 		}
@@ -27,7 +28,7 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 		}
 
 		issuerId := cred.IssuerIdentifier()
-		issuer, ok := irmaConfig.Snapshot().Issuers[issuerId]
+		issuer, ok := snapshot.Issuers[issuerId]
 
 		if !ok {
 			return nil, fmt.Errorf("failed to get issuer info for %s", issuerId.String())
@@ -143,14 +144,15 @@ func createCredentialDescriptor(
 	locale string,
 ) (*clientmodels.CredentialDescriptor, error) {
 	id := attrs[0].Type.CredentialTypeIdentifier()
-	info, ok := irmaConfig.Snapshot().CredentialTypes[id]
+	snapshot := irmaConfig.Snapshot()
+	info, ok := snapshot.CredentialTypes[id]
 
 	if !ok {
 		return nil, fmt.Errorf("failed to find credential info for %s", id.String())
 	}
 
 	issuerId := info.IssuerIdentifier()
-	issuer := irmaConfig.Snapshot().Issuers[issuerId]
+	issuer := snapshot.Issuers[issuerId]
 	attributes := []clientmodels.Attribute{}
 
 	// only put the requested attributes in the descriptor
@@ -203,14 +205,15 @@ func issueURLUnlessDeprecated(irmaConfig *irma.Configuration, id irma.Credential
 }
 
 func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialTypeIdentifier, locale string) (*clientmodels.CredentialDescriptor, error) {
-	info, ok := irmaConfig.Snapshot().CredentialTypes[id]
+	snapshot := irmaConfig.Snapshot()
+	info, ok := snapshot.CredentialTypes[id]
 
 	if !ok {
 		return nil, fmt.Errorf("failed to find credential info for %s", id.String())
 	}
 
 	issuerId := info.IssuerIdentifier()
-	issuer := irmaConfig.Snapshot().Issuers[issuerId]
+	issuer := snapshot.Issuers[issuerId]
 	attributes := []clientmodels.Attribute{}
 
 	for _, at := range sortedAttributeTypes(info.AttributeTypes) {
@@ -246,6 +249,7 @@ func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialT
 // deleted) instead of failing the whole list. One corrupt credential must never
 // blank the overview.
 func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.CredentialInfoList, locale string) ([]*clientmodels.Credential, []*clientmodels.ProblematicCredential) {
+	snapshot := irmaConfig.Snapshot()
 	result := []*clientmodels.Credential{}
 	intermediateResult := map[string]*clientmodels.Credential{}
 	problematic := []*clientmodels.ProblematicCredential{}
@@ -295,7 +299,7 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 		} else
 		// if there's no existing one we create a new one
 		{
-			info, ok := irmaConfig.Snapshot().CredentialTypes[id]
+			info, ok := snapshot.CredentialTypes[id]
 
 			if !ok {
 				addProblematic(instanceHash, format, cred.Hash, id.String(),
@@ -304,7 +308,7 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 			}
 
 			issuerId := info.IssuerIdentifier()
-			issuer := irmaConfig.Snapshot().Issuers[issuerId]
+			issuer := snapshot.Issuers[issuerId]
 			attributes := []clientmodels.Attribute{}
 
 			for _, at := range sortedAttributeTypes(info.AttributeTypes) {

@@ -337,6 +337,7 @@ func (conf *Configuration) validatePermissions() error {
 
 func (conf *Configuration) validatePermissionSet(requestor string, requestorperms Permissions) []string {
 	var errs []string
+	snapshot := conf.IrmaConfiguration.Snapshot()
 	perms := map[string][]string{
 		"issuing":    requestorperms.Issuing,
 		"signing":    requestorperms.Signing,
@@ -367,21 +368,21 @@ func (conf *Configuration) validatePermissionSet(requestor string, requestorperm
 				}
 			}
 			if len(parts) > 0 && parts[0] != "*" {
-				if conf.IrmaConfiguration.Snapshot().SchemeManagers[irma.NewSchemeManagerIdentifier(parts[0])] == nil {
+				if snapshot.SchemeManagers[irma.NewSchemeManagerIdentifier(parts[0])] == nil {
 					errs = append(errs, fmt.Sprintf("%s %s permission '%s': unknown scheme", requestor, typ, permission))
 					continue // no sense in checking if issuer, credtype or attr type are known; they won't be
 				}
 			}
 			if len(parts) > 1 && parts[1] != "*" {
 				id := irma.NewIssuerIdentifier(strings.Join(parts[:2], "."))
-				if conf.IrmaConfiguration.Snapshot().Issuers[id] == nil {
+				if snapshot.Issuers[id] == nil {
 					errs = append(errs, fmt.Sprintf("%s %s permission '%s': unknown issuer", requestor, typ, permission))
 					continue
 				}
 			}
 			if len(parts) > 2 && parts[2] != "*" {
 				id := irma.NewCredentialTypeIdentifier(strings.Join(parts[:3], "."))
-				credtype := conf.IrmaConfiguration.Snapshot().CredentialTypes[id]
+				credtype := snapshot.CredentialTypes[id]
 				if credtype == nil {
 					errs = append(errs, fmt.Sprintf("%s %s permission '%s': unknown credential type", requestor, typ, permission))
 					continue
@@ -406,7 +407,7 @@ func (conf *Configuration) validatePermissionSet(requestor string, requestorperm
 			}
 			if len(parts) > 3 && parts[3] != "*" {
 				id := irma.NewAttributeTypeIdentifier(strings.Join(parts[:4], "."))
-				if conf.IrmaConfiguration.Snapshot().AttributeTypes[id] == nil {
+				if snapshot.AttributeTypes[id] == nil {
 					errs = append(errs, fmt.Sprintf("%s %s permission '%s': unknown attribute type", requestor, typ, permission))
 					continue
 				}
