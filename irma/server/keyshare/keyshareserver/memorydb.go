@@ -19,7 +19,7 @@ type MemoryDB struct {
 	users       map[string]UserSecrets
 	pinCounters map[string]int
 
-	// LinkedEmails per username, to be filled by tests
+	// LinkedEmails per username, to be filled by tests: hold the lock if the server already runs
 	LinkedEmails map[string][]irma.KeyshareLinkedEmail
 }
 
@@ -108,6 +108,9 @@ func (db *MemoryDB) addEmailVerification(_ context.Context, _ *User, _, _ string
 }
 
 func (db *MemoryDB) linkedEmails(_ context.Context, user *User) ([]irma.KeyshareLinkedEmail, error) {
+	db.Lock()
+	defer db.Unlock()
+
 	return append([]irma.KeyshareLinkedEmail{}, db.LinkedEmails[user.Username]...), nil
 }
 
