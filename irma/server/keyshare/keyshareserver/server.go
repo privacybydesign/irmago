@@ -562,6 +562,9 @@ func (s *Server) startAuth(user *User, jwtt string) (irma.KeyshareAuthChallenge,
 
 // /users/verify/pin or /users/verify/pin_challengeresponse
 func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
+	// Keeps the token out of our log, see server.LogMiddleware: it gives access to /users/emails
+	w.Header().Set("Cache-Control", "no-store")
+
 	// Extract request
 	var msg irma.KeyshareAuthResponse
 	if err := server.ParseBody(r, &msg); err != nil {

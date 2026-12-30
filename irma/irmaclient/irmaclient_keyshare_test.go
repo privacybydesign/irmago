@@ -157,12 +157,21 @@ func TestKeyshareLinkedEmails(t *testing.T) {
 	requirePinThenEmails()
 	require.True(t, kss.ChallengeResponse)
 	checkChallengeResponseEnforced(t, kss)
+	newToken := kss.token
+
+	// Deleted account: also a 403, but entering the PIN would not help
+	kss.Username = "deleteduser"
+	_, err = client.KeyshareLinkedEmails(schemeID)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrKeysharePinRequired)
 
 	_, err = client.KeyshareLinkedEmails(irma.NewSchemeManagerIdentifier("test2"))
 	require.ErrorContains(t, err, "not enrolled")
 
 	require.Contains(t, logs.String(), "users/emails")
 	require.NotContains(t, logs.String(), "example.com")
+	require.NotContains(t, logs.String(), oldToken)
+	require.NotContains(t, logs.String(), newToken)
 }
 
 func TestKeyshareLinkedEmailsServerFailure(t *testing.T) {

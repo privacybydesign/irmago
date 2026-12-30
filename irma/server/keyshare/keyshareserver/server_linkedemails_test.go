@@ -138,4 +138,7 @@ func TestLinkedEmails(t *testing.T) {
 	require.Contains(t, logs.String(), "/api/v2/users/emails")
 	require.Contains(t, logs.String(), "<= response")
 	require.NotContains(t, logs.String(), "example.com")
+	// With a token from the log, its reader could retrieve the addresses after all
+	require.NotContains(t, logs.String(), token)
+	require.NotContains(t, logs.String(), otherToken)
 }
