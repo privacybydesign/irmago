@@ -1,6 +1,7 @@
 package myirmaserver
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"path/filepath"
@@ -186,6 +187,19 @@ func TestServerUserData(t *testing.T) {
 	var userdata user
 	test.HTTPGet(t, client, "http://localhost:8081/user", nil, 200, &userdata)
 	assert.Equal(t, []userEmail{{Email: "test@github.com", DeleteInProgress: false}}, userdata.Emails)
+
+	var traceLog bytes.Buffer
+	out := irma.Logger.Out
+	irma.Logger.SetLevel(logrus.TraceLevel)
+	irma.Logger.SetOutput(&traceLog)
+	res, err := client.Get("http://localhost:8081/user")
+	irma.Logger.SetLevel(logrus.FatalLevel)
+	irma.Logger.SetOutput(out)
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	assert.Equal(t, "no-store", res.Header.Get("Cache-Control"))
+	assert.Contains(t, traceLog.String(), "<= response")
+	assert.NotContains(t, traceLog.String(), "test@github.com")
 
 	test.HTTPPost(t, client, "http://localhost:8081/email/remove", "test@github.com", textPlainHeader(), 204, nil)
 

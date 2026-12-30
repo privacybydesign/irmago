@@ -551,6 +551,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUserInfo(w http.ResponseWriter, r *http.Request) {
+	// Also keeps the response out of our log, see server.LogMiddleware
+	w.Header().Set("Cache-Control", "no-store")
+
 	session := r.Context().Value("session").(*session)
 
 	// Handle finished IRMA session used for adding email address, if any
