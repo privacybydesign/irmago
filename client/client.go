@@ -494,7 +494,7 @@ func (client *Client) KeyshareVerifyPin(
 	return client.irmaClient.KeyshareVerifyPin(pin, schemeid)
 }
 
-// KeyshareLinkedEmails: see irmaclient.IrmaClient.KeyshareLinkedEmails.
+// KeyshareLinkedEmails calls irmaclient.IrmaClient.KeyshareLinkedEmails.
 func (client *Client) KeyshareLinkedEmails(schemeid irma.SchemeManagerIdentifier) ([]irma.KeyshareLinkedEmail, error) {
 	return client.irmaClient.KeyshareLinkedEmails(schemeid)
 }
