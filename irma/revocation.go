@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"strings"
@@ -70,18 +71,19 @@ type (
 	RevocationSettings map[CredentialTypeIdentifier]*RevocationSetting
 )
 
-// revocationUpdatedMutex guards RevocationSetting.updated.
-var revocationUpdatedMutex sync.Mutex
+// revocationSettingsMutex guards the entries of a RevocationSettings, because Get adds
+// entries while sessions run, and RevocationSetting.updated.
+var revocationSettingsMutex sync.RWMutex
 
 func (s *RevocationSetting) lastUpdated() time.Time {
-	revocationUpdatedMutex.Lock()
-	defer revocationUpdatedMutex.Unlock()
+	revocationSettingsMutex.RLock()
+	defer revocationSettingsMutex.RUnlock()
 	return s.updated
 }
 
 func (s *RevocationSetting) setUpdated(t time.Time) {
-	revocationUpdatedMutex.Lock()
-	defer revocationUpdatedMutex.Unlock()
+	revocationSettingsMutex.Lock()
+	defer revocationSettingsMutex.Unlock()
 	s.updated = t
 }
 
@@ -441,7 +443,7 @@ func (rs *RevocationStorage) accumulator(id CredentialTypeIdentifier, pkCounter 
 // signing time and now.
 func (rs *RevocationStorage) updateAccumulatorTimes() error {
 	var types []CredentialTypeIdentifier
-	for id, settings := range rs.settings {
+	for id, settings := range rs.settings.All() {
 		if settings.Authority {
 			types = append(types, id)
 		}
@@ -496,7 +498,7 @@ func (rs *RevocationStorage) SyncDB(id CredentialTypeIdentifier) error {
 	if ct == nil {
 		return ErrorUnknownCredentialType
 	}
-	if settings, ok := rs.settings[id]; ok && settings.Authority {
+	if settings := rs.settings.Lookup(id); settings != nil && settings.Authority {
 		return nil
 	}
 
@@ -603,7 +605,7 @@ func (rs *RevocationStorage) listenUpdates(id CredentialTypeIdentifier, url stri
 }
 
 func updateURL(id CredentialTypeIdentifier, conf *Configuration, rs RevocationSettings) ([]string, error) {
-	settings := rs[id]
+	settings := rs.Lookup(id)
 	if settings != nil && settings.RevocationServerURL != "" {
 		return []string{settings.RevocationServerURL}, nil
 	} else {
@@ -934,7 +936,11 @@ func (rs RevocationKeys) PublicKey(issid IssuerIdentifier, counter uint) (*gabik
 	return pk, nil
 }
 
+// Get returns the settings of the credential type. If there are none, it adds empty settings
+// for it first, so the result is never nil.
 func (rs RevocationSettings) Get(id CredentialTypeIdentifier) *RevocationSetting {
+	revocationSettingsMutex.Lock()
+	defer revocationSettingsMutex.Unlock()
 	if rs[id] == nil {
 		rs[id] = &RevocationSetting{}
 	}
@@ -943,6 +949,21 @@ func (rs RevocationSettings) Get(id CredentialTypeIdentifier) *RevocationSetting
 		s.Tolerance = RevocationParameters.DefaultTolerance
 	}
 	return s
+}
+
+// Lookup returns the settings of the credential type, or nil if there are none. Unlike Get, it
+// adds nothing, so it is the one to use for an identifier that comes from a request.
+func (rs RevocationSettings) Lookup(id CredentialTypeIdentifier) *RevocationSetting {
+	revocationSettingsMutex.RLock()
+	defer revocationSettingsMutex.RUnlock()
+	return rs[id]
+}
+
+// All returns a copy of the settings, to range over while sessions add settings with Get.
+func (rs RevocationSettings) All() RevocationSettings {
+	revocationSettingsMutex.RLock()
+	defer revocationSettingsMutex.RUnlock()
+	return maps.Clone(rs)
 }
 
 func (rs RevocationSettings) fixCase(conf *Configuration) {

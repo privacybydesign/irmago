@@ -96,7 +96,7 @@ func New(conf *server.Configuration) (*Server, error) {
 	}
 
 	if _, err := s.scheduler.Every(irma.RevocationParameters.RequestorUpdateInterval).Seconds().Do(func() {
-		for credid, settings := range s.conf.RevocationSettings {
+		for credid, settings := range s.conf.RevocationSettings.All() {
 			if settings.Authority {
 				continue
 			}
