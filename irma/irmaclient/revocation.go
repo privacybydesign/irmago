@@ -16,7 +16,7 @@ import (
 
 func (client *IrmaClient) initRevocation() {
 	// For every credential supporting revocation, compute nonrevocation caches in async jobs
-	for id, attrsets := range client.attributes {
+	for id, attrsets := range client.allAttrs() {
 		for i, attrs := range attrsets {
 			if attrs.CredentialType() == nil || !attrs.CredentialType().RevocationSupported() {
 				continue
@@ -43,7 +43,7 @@ func (client *IrmaClient) initRevocation() {
 	_, err := client.Configuration.Scheduler.
 		Every(irma.RevocationParameters.ClientUpdateInterval).Seconds().
 		StartAt(time.Now().Add(time.Second)).Do(func() {
-		for id, attrsets := range client.attributes {
+		for id, attrsets := range client.allAttrs() {
 			for i, attrs := range attrsets {
 				if attrs.CredentialType() == nil || !attrs.CredentialType().RevocationSupported() {
 					continue
@@ -70,7 +70,7 @@ func (client *IrmaClient) initRevocation() {
 					irma.Logger.WithFields(logrus.Fields{
 						"random":      r,
 						"prob":        p,
-						"lastupdated": time.Since(cred.NonRevocationWitness.Updated).Seconds(),
+						"lastupdated": time.Since(lastUpdated).Seconds(),
 						"credtype":    id,
 						"hash":        attrs.Hash(),
 					}).Debug("scheduling nonrevocation witness remote update")
@@ -225,7 +225,7 @@ func (client *IrmaClient) nonrevApplyUpdates(id irma.CredentialTypeIdentifier, c
 		}(cred)
 	}
 	if save {
-		if err := client.storage.StoreAttributes(id, client.attributes[id]); err != nil {
+		if err := client.storage.StoreAttributes(id, client.attrs(id)); err != nil {
 			client.reportError(err)
 			return err
 		}

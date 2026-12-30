@@ -599,6 +599,32 @@ func TestJobsResumeWhileRunnerBusy(t *testing.T) {
 	}
 }
 
+// The periodic revocation job and the app read the credentials while a session replaces one.
+func TestAttributesConcurrency(t *testing.T) {
+	storage, client, _ := parseStorage(t)
+	defer storage.Close()
+	defer client.Close()
+	id := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
+
+	var grp sync.WaitGroup
+	grp.Go(func() {
+		for range 50 {
+			cred, err := client.credential(id, 0)
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.NoError(t, client.addCredential(cred)) // removes the old one first
+		}
+	})
+	grp.Go(func() {
+		for range 50 {
+			assert.NotEmpty(t, client.CredentialInfoList())
+		}
+	})
+	grp.Wait()
+	require.Len(t, client.attrs(id), 1)
+}
+
 func TestCredentialsConcurrency(t *testing.T) {
 	storage, client, _ := parseStorage(t)
 	defer storage.Close()
