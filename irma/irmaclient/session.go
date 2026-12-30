@@ -323,7 +323,7 @@ func requestorInfo(serverURL string, conf *irma.Configuration) *irma.RequestorIn
 	}
 	u, _ := url.ParseRequestURI(serverURL) // Qr validator already checked this for errors
 	hostname := u.Hostname()
-	info, present := conf.Requestors[hostname]
+	info, present := conf.Snapshot().Requestors[hostname]
 
 	if (u.Scheme == "https" || !common.ForceHTTPS) && present &&
 		(info.ValidUntil == nil || info.ValidUntil.After(irma.Timestamp(time.Now()))) {
@@ -656,7 +656,7 @@ func (session *session) getProof() (any, error) {
 // and aborts the session if not
 func (session *session) checkKeyshareEnrollment() bool {
 	for id := range session.request.Identifiers().SchemeManagers {
-		distributed := session.client.Configuration.SchemeManagers[id].Distributed()
+		distributed := session.client.Configuration.Snapshot().SchemeManagers[id].Distributed()
 		_, enrolled := session.client.keyshareServers[id]
 		if distributed && !enrolled {
 			session.finish(false)
@@ -705,7 +705,7 @@ func (session *session) Distributed() bool {
 	if session.Action == irma.ActionIssuing {
 		for _, credreq := range session.request.(*irma.IssuanceRequest).Credentials {
 			smi = credreq.CredentialTypeID.IssuerIdentifier().SchemeManagerIdentifier()
-			if session.client.Configuration.SchemeManagers[smi].Distributed() {
+			if session.client.Configuration.Snapshot().SchemeManagers[smi].Distributed() {
 				return true
 			}
 		}
@@ -718,7 +718,7 @@ func (session *session) Distributed() bool {
 	for _, attrlist := range session.choice.Attributes {
 		for _, ai := range attrlist {
 			smi = ai.Type.CredentialTypeIdentifier().IssuerIdentifier().SchemeManagerIdentifier()
-			if session.client.Configuration.SchemeManagers[smi].Distributed() {
+			if session.client.Configuration.Snapshot().SchemeManagers[smi].Distributed() {
 				return true
 			}
 		}

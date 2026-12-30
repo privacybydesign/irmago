@@ -181,7 +181,7 @@ func (session *sessionData) handlePostCommitments(commitments *irma.IssueCommitm
 	for i, proof := range commitments.Proofs {
 		pubkey := pubkeys[i]
 		schemeid := irma.NewIssuerIdentifier(pubkey.Issuer).SchemeManagerIdentifier()
-		if conf.IrmaConfiguration.SchemeManagers[schemeid].Distributed() {
+		if conf.IrmaConfiguration.Snapshot().SchemeManagers[schemeid].Distributed() {
 			proofP, err := session.getProofP(commitments, schemeid, conf)
 			if err != nil {
 				return nil, session.fail(server.ErrorKeyshareProofMissing, err.Error(), conf)
@@ -225,7 +225,7 @@ func (session *sessionData) handlePostCommitments(commitments *irma.IssueCommitm
 		if err != nil {
 			return nil, session.fail(server.ErrorIssuanceFailed, err.Error(), conf)
 		}
-		rb := conf.IrmaConfiguration.CredentialTypes[cred.CredentialTypeID].RandomBlindAttributeIndices()
+		rb := conf.IrmaConfiguration.Snapshot().CredentialTypes[cred.CredentialTypeID].RandomBlindAttributeIndices()
 		sig, err := issuer.IssueSignature(proof.U, attrs, witness, commitments.Nonce2, rb)
 		if err != nil {
 			return nil, session.fail(server.ErrorIssuanceFailed, err.Error(), conf)

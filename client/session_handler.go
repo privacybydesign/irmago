@@ -189,7 +189,7 @@ func requestorInfoToTrustedPartyPtr(info *irma.RequestorInfo, locale string) *cl
 func filterRandomBlindAttributes(irmaConfig *irma.Configuration, credentials []*clientmodels.Credential) {
 	for _, cred := range credentials {
 		credTypeID := irma.NewCredentialTypeIdentifier(cred.CredentialId)
-		credType, ok := irmaConfig.CredentialTypes[credTypeID]
+		credType, ok := irmaConfig.Snapshot().CredentialTypes[credTypeID]
 		if !ok {
 			continue
 		}
@@ -402,7 +402,7 @@ func createDisclosureChoicesOverview(
 			// request can be arbitrary; frontends rely on Attributes being in
 			// schema order for consistent rendering.
 			for _, f := range perCon {
-				credType, ok := irmaConfig.CredentialTypes[irma.NewCredentialTypeIdentifier(f.CredentialId)]
+				credType, ok := irmaConfig.Snapshot().CredentialTypes[irma.NewCredentialTypeIdentifier(f.CredentialId)]
 				if !ok {
 					continue
 				}

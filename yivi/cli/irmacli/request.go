@@ -99,7 +99,7 @@ func configureRequest(cmd *cobra.Command) (irma.RequestorRequest, *irma.Configur
 	if err = irmaConfig.ParseFolder(); err != nil {
 		return nil, nil, err
 	}
-	if len(irmaConfig.SchemeManagers) == 0 {
+	if len(irmaConfig.Snapshot().SchemeManagers) == 0 {
 		if err = irmaConfig.DownloadDefaultSchemes(); err != nil {
 			return nil, nil, err
 		}
@@ -201,7 +201,7 @@ func parseCredentials(
 			return nil, errors.New("--issue argument must contain exactly 1 = sign")
 		}
 		credIdStr, attrsStr := parts[0], parts[1]
-		credtype := conf.CredentialTypes[irma.NewCredentialTypeIdentifier(credIdStr)]
+		credtype := conf.Snapshot().CredentialTypes[irma.NewCredentialTypeIdentifier(credIdStr)]
 		if credtype == nil {
 			return nil, errors.New("unknown credential type: " + credIdStr)
 		}
@@ -253,7 +253,7 @@ func parseAttrs(attrsStr []string, conf *irma.Configuration) (irma.AttributeConD
 		attrids := strings.SplitSeq(disjunctionStr, ",")
 		for attridStr := range attrids {
 			attrid := irma.NewAttributeTypeIdentifier(attridStr)
-			if conf.AttributeTypes[attrid] == nil {
+			if conf.Snapshot().AttributeTypes[attrid] == nil {
 				return nil, errors.New("unknown attribute: " + attridStr)
 			}
 			disjunction = append(disjunction, irma.AttributeCon{irma.AttributeRequest{Type: attrid}})

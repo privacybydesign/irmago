@@ -27,8 +27,8 @@ func deprecationTestPast() irma.Timestamp {
 
 func TestCredentialInfoListToSchemaless_Deprecated(t *testing.T) {
 	conf := loadTestIrmaConfiguration(t)
-	credType := conf.CredentialTypes[deprecationTestFullName]
-	issuer := conf.Issuers[credType.IssuerIdentifier()]
+	credType := conf.Snapshot().CredentialTypes[deprecationTestFullName]
+	issuer := conf.Snapshot().Issuers[credType.IssuerIdentifier()]
 	credType.IssueURL = &deprecationTestIssueURL
 	info := idemixCredentialInfo(t, conf, fullNameRequest(map[string]string{
 		"firstnames": "Barry",
@@ -69,7 +69,7 @@ func TestCredentialInfoListToSchemaless_Deprecated(t *testing.T) {
 
 func TestGetCredentialDescriptor_DeprecatedHasNoIssueURL(t *testing.T) {
 	conf := loadTestIrmaConfiguration(t)
-	credType := conf.CredentialTypes[deprecationTestFullName]
+	credType := conf.Snapshot().CredentialTypes[deprecationTestFullName]
 	credType.IssueURL = &deprecationTestIssueURL
 
 	desc, err := getCredentialDescriptor(conf, deprecationTestFullName, "en")
@@ -88,8 +88,8 @@ func TestGetCredentialStore_LeavesOutDeprecatedTypes(t *testing.T) {
 
 	conf := client.irmaClient.Configuration
 	for _, id := range []irma.CredentialTypeIdentifier{deprecationTestFullName, deprecationTestStudent} {
-		conf.CredentialTypes[id].IsInCredentialStore = true
-		conf.CredentialTypes[id].IssueURL = &deprecationTestIssueURL
+		conf.Snapshot().CredentialTypes[id].IsInCredentialStore = true
+		conf.Snapshot().CredentialTypes[id].IssueURL = &deprecationTestIssueURL
 	}
 
 	storeIds := func(t *testing.T) []string {
@@ -104,10 +104,10 @@ func TestGetCredentialStore_LeavesOutDeprecatedTypes(t *testing.T) {
 
 	require.ElementsMatch(t, []string{deprecationTestFullName.String(), deprecationTestStudent.String()}, storeIds(t))
 
-	conf.CredentialTypes[deprecationTestStudent].DeprecatedSince = deprecationTestPast()
+	conf.Snapshot().CredentialTypes[deprecationTestStudent].DeprecatedSince = deprecationTestPast()
 	require.ElementsMatch(t, []string{deprecationTestFullName.String()}, storeIds(t))
 
-	conf.Issuers[conf.CredentialTypes[deprecationTestFullName].IssuerIdentifier()].DeprecatedSince = deprecationTestPast()
+	conf.Snapshot().Issuers[conf.Snapshot().CredentialTypes[deprecationTestFullName].IssuerIdentifier()].DeprecatedSince = deprecationTestPast()
 	require.Empty(t, storeIds(t))
 }
 

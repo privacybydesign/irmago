@@ -202,7 +202,7 @@ func (pl ProofList) VerifyProofs(
 	keyshareServers := make([]string, len(pl))
 	for i := range pl {
 		schemeID := NewIssuerIdentifier(publickeys[i].Issuer).SchemeManagerIdentifier()
-		if !configuration.SchemeManagers[schemeID].Distributed() {
+		if !configuration.Snapshot().SchemeManagers[schemeID].Distributed() {
 			keyshareServers[i] = "." // dummy value: no IRMA scheme will ever have this name
 		} else {
 			keyshareServers[i] = schemeID.Name()
@@ -218,7 +218,7 @@ func (pl ProofList) VerifyProofs(
 	if issuanceRequest, ok := request.(*IssuanceRequest); ok {
 		blinds := make([][]int, 0, len(issuanceRequest.Credentials))
 		for _, cred := range issuanceRequest.Credentials {
-			credtype := configuration.CredentialTypes[cred.CredentialTypeID]
+			credtype := configuration.Snapshot().CredentialTypes[cred.CredentialTypeID]
 			if credtype == nil {
 				return false, nil, errors.New("Received unknown credential type")
 			}

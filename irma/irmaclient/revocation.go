@@ -98,7 +98,7 @@ func (client *IrmaClient) NonrevPrepare(request irma.SessionRequest) error {
 	var err error
 	var wg sync.WaitGroup
 	for id := range request.Disclosure().Identifiers().CredentialTypes {
-		credtype := client.Configuration.CredentialTypes[id]
+		credtype := client.Configuration.Snapshot().CredentialTypes[id]
 		if !credtype.RevocationSupported() {
 			continue
 		}
@@ -254,7 +254,7 @@ func (client *IrmaClient) nonrevPrepareCache(id irma.CredentialTypeIdentifier, i
 // in the request, in background jobs, after the request has finished.
 func (client *IrmaClient) nonrevRepopulateCaches(request irma.SessionRequest) {
 	for id := range request.Disclosure().Identifiers().CredentialTypes {
-		credtype := client.Configuration.CredentialTypes[id]
+		credtype := client.Configuration.Snapshot().CredentialTypes[id]
 		if credtype == nil || !credtype.RevocationSupported() {
 			continue
 		}

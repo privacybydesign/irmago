@@ -433,7 +433,7 @@ func testCredentialStoreItemsHaveImages(t *testing.T) {
 
 	// Mark test.test.email as a credential store item so GetCredentialStore() includes it.
 	emailCredId := irma.NewCredentialTypeIdentifier("test.test.email")
-	credType := c.GetIrmaConfiguration().CredentialTypes[emailCredId]
+	credType := c.GetIrmaConfiguration().Snapshot().CredentialTypes[emailCredId]
 	require.NotNil(t, credType, "test.test.email should exist in the configuration")
 
 	issueURL := irma.TranslatedString{"en": "https://example.com/issue/email"}

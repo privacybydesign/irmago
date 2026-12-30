@@ -510,7 +510,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		require.Equal(t, irma.RevocationParameters.DefaultUpdateEventCount+3, sacc.Accumulator.Index)
 
 		// Increase revocation update count to enlarge the IRMA server's revocation cache.
-		irmaServer.conf.IrmaConfiguration.CredentialTypes[revocationTestCred].RevocationUpdateCount = 2 * irma.RevocationParameters.DefaultUpdateEventCount
+		irmaServer.conf.IrmaConfiguration.Snapshot().CredentialTypes[revocationTestCred].RevocationUpdateCount = 2 * irma.RevocationParameters.DefaultUpdateEventCount
 
 		// Advance the accumulator further.
 		fakeMultipleRevocations(t, 3, revServerStorage, sacc.Accumulator)
@@ -709,7 +709,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		fakeMultipleRevocations(t, 17, rev, sacc.Accumulator)
 
 		// check /events endpoint
-		url := revServer.conf.IrmaConfiguration.CredentialTypes[revocationTestCred].RevocationServers[0] +
+		url := revServer.conf.IrmaConfiguration.Snapshot().CredentialTypes[revocationTestCred].RevocationServers[0] +
 			"/revocation/irma-demo.MijnOverheid.root/events/2/0/16"
 		req, err := http.NewRequest(http.MethodGet, url, nil)
 		require.NoError(t, err)
@@ -722,7 +722,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		)
 
 		// check /update endpoint
-		url = revServer.conf.IrmaConfiguration.CredentialTypes[revocationTestCred].RevocationServers[0] +
+		url = revServer.conf.IrmaConfiguration.Snapshot().CredentialTypes[revocationTestCred].RevocationServers[0] +
 			"/revocation/irma-demo.MijnOverheid.root/update/16"
 		req, err = http.NewRequest(http.MethodGet, url, nil)
 		require.NoError(t, err)
@@ -747,7 +747,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		irmaServer := StartIrmaServer(t, nil)
 		defer irmaServer.Stop()
 		conf := irmaServer.conf.IrmaConfiguration
-		credtyp := conf.CredentialTypes[revocationTestCred]
+		credtyp := conf.Snapshot().CredentialTypes[revocationTestCred]
 		servers := credtyp.RevocationServers // save it for re-enabling revocation below
 		credtyp.RevocationServers = nil
 		revAttr := credtyp.AttributeTypes[len(credtyp.AttributeTypes)-1]

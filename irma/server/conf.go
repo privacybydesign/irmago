@@ -279,8 +279,8 @@ func (conf *Configuration) StopUsageReporting() {
 
 func (conf *Configuration) HavePrivateKeys() bool {
 	var err error
-	for id := range conf.IrmaConfiguration.Issuers {
-		if conf.IrmaConfiguration.SchemeManagers[id.SchemeManagerIdentifier()].Demo {
+	for id := range conf.IrmaConfiguration.Snapshot().Issuers {
+		if conf.IrmaConfiguration.Snapshot().SchemeManagers[id.SchemeManagerIdentifier()].Demo {
 			continue
 		}
 		if _, err = conf.IrmaConfiguration.PrivateKeys.Latest(id); err == nil {
@@ -365,7 +365,7 @@ func (conf *Configuration) verifyIrmaConf() error {
 		}
 	}
 
-	if len(conf.IrmaConfiguration.SchemeManagers) == 0 {
+	if len(conf.IrmaConfiguration.Snapshot().SchemeManagers) == 0 {
 		conf.Logger.Infof("No schemes found in %s, downloading default (irma-demo and pbdf)", conf.SchemesPath)
 		if err := conf.IrmaConfiguration.DownloadDefaultSchemes(); err != nil {
 			return err
@@ -426,7 +426,7 @@ func (conf *Configuration) verifyRevocation() error {
 	rev := conf.IrmaConfiguration.Revocation
 
 	// viper lowercases configuration keys, so we have to un-lowercase them back.
-	for id := range conf.IrmaConfiguration.CredentialTypes {
+	for id := range conf.IrmaConfiguration.Snapshot().CredentialTypes {
 		lc := irma.NewCredentialTypeIdentifier(strings.ToLower(id.String()))
 		if lc == id {
 			continue
@@ -438,7 +438,7 @@ func (conf *Configuration) verifyRevocation() error {
 	}
 
 	for credid, settings := range conf.RevocationSettings {
-		if _, known := conf.IrmaConfiguration.CredentialTypes[credid]; !known {
+		if _, known := conf.IrmaConfiguration.Snapshot().CredentialTypes[credid]; !known {
 			return errors.Errorf("unknown credential type %s in revocation settings", credid)
 		}
 		if settings.Authority {
@@ -454,7 +454,7 @@ func (conf *Configuration) verifyRevocation() error {
 		}
 	}
 
-	for credid, credtype := range conf.IrmaConfiguration.CredentialTypes {
+	for credid, credtype := range conf.IrmaConfiguration.Snapshot().CredentialTypes {
 		if !credtype.RevocationSupported() {
 			continue
 		}
@@ -463,7 +463,7 @@ func (conf *Configuration) verifyRevocation() error {
 		settings := conf.RevocationSettings[credid]
 		if haveSK && (settings == nil || (settings.RevocationServerURL == "" && !settings.Server)) {
 			message := "Revocation-supporting private key installed for %s, but no revocation server is configured: issuance sessions will always fail"
-			if conf.IrmaConfiguration.SchemeManagers[credid.IssuerIdentifier().SchemeManagerIdentifier()].Demo {
+			if conf.IrmaConfiguration.Snapshot().SchemeManagers[credid.IssuerIdentifier().SchemeManagerIdentifier()].Demo {
 				conf.Logger.Warnf(message, credid)
 			} else {
 				return errors.Errorf(message, credid)

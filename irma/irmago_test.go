@@ -56,9 +56,9 @@ func TestConfigurationAutocopy(t *testing.T) {
 
 	credid := NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 	attrid := NewAttributeTypeIdentifier("irma-demo.RU.studentCard.newAttribute")
-	require.True(t, conf.CredentialTypes[credid].ContainsAttribute(attrid))
-	require.Contains(t, conf.RequestorSchemes, NewRequestorSchemeIdentifier("test-requestors"))
-	require.Contains(t, conf.Requestors, "localhost")
+	require.True(t, conf.Snapshot().CredentialTypes[credid].ContainsAttribute(attrid))
+	require.Contains(t, conf.Snapshot().RequestorSchemes, NewRequestorSchemeIdentifier("test-requestors"))
+	require.Contains(t, conf.Snapshot().Requestors, "localhost")
 }
 
 func TestRequestorSupportContact(t *testing.T) {
@@ -70,22 +70,22 @@ func TestRequestorSupportContact(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NoError(t, conf.ParseFolder())
-	require.Empty(t, conf.DisabledRequestorSchemes)
+	require.Empty(t, conf.Snapshot().DisabledRequestorSchemes)
 
-	require.Contains(t, conf.Requestors, "example.com")
-	with := conf.Requestors["example.com"]
+	require.Contains(t, conf.Snapshot().Requestors, "example.com")
+	with := conf.Snapshot().Requestors["example.com"]
 	require.Equal(t, "support@example.com", with.SupportEmail)
 	require.Equal(t, "https://example.com/support", with.SupportURL)
 
-	require.Contains(t, conf.Requestors, "localhost")
-	without := conf.Requestors["localhost"]
+	require.Contains(t, conf.Snapshot().Requestors, "localhost")
+	without := conf.Snapshot().Requestors["localhost"]
 	require.Empty(t, without.SupportEmail)
 	require.Empty(t, without.SupportURL)
 
 	// The Yivi app receives the Configuration as JSON, with these requestors
 	// in it: the fields are there for a requestor that has them, and left out
 	// for one that has not.
-	bts, err := json.Marshal(conf.Requestors)
+	bts, err := json.Marshal(conf.Snapshot().Requestors)
 	require.NoError(t, err)
 	var forApp map[string]map[string]any
 	require.NoError(t, json.Unmarshal(bts, &forApp))
@@ -109,7 +109,7 @@ func TestUpdateConfiguration(t *testing.T) {
 	// so we hackily manipulate scheme state to mark it out of date.
 	issuerid := NewIssuerIdentifier("irma-demo.MijnOverheid")
 	schemeid := NewSchemeManagerIdentifier("irma-demo")
-	scheme := conf.SchemeManagers[schemeid]
+	scheme := conf.Snapshot().SchemeManagers[schemeid]
 	scheme.Timestamp = Timestamp(time.Time(scheme.Timestamp).Add(-1000 * time.Hour))
 	// modify hash of a public key in the index so it will update the file
 	path := "irma-demo/MijnOverheid/PublicKeys/2.xml"
@@ -127,14 +127,14 @@ func TestUpdateConfiguration(t *testing.T) {
 	require.Contains(t, updated.CredentialTypes, NewCredentialTypeIdentifier("irma-demo.RU.studentCard"))
 
 	// Get LogoPath of test-requestor
-	require.Contains(t, conf.Requestors, "localhost")
-	require.NotNil(t, conf.Requestors["localhost"].LogoPath)
-	logoPath := *conf.Requestors["localhost"].LogoPath
-	require.NotContains(t, conf.Requestors, "example.com")
+	require.Contains(t, conf.Snapshot().Requestors, "localhost")
+	require.NotNil(t, conf.Snapshot().Requestors["localhost"].LogoPath)
+	logoPath := *conf.Snapshot().Requestors["localhost"].LogoPath
+	require.NotContains(t, conf.Snapshot().Requestors, "example.com")
 
 	updated = newIrmaIdentifierSet()
 	requestorschemeid := NewRequestorSchemeIdentifier("test-requestors")
-	requestorscheme := conf.RequestorSchemes[requestorschemeid]
+	requestorscheme := conf.Snapshot().RequestorSchemes[requestorschemeid]
 	requestorscheme.URL = "http://localhost:48681/irma_configuration_updated/test-requestors"
 	require.NoError(t, conf.UpdateScheme(requestorscheme, updated))
 	require.Contains(t, updated.RequestorSchemes, requestorschemeid)
@@ -198,9 +198,9 @@ func TestParseInvalidIrmaConfiguration(t *testing.T) {
 
 	// The manager should still be in conf.SchemeManagers, but also in DisabledSchemeManagers
 	id := NewSchemeManagerIdentifier(smerr.Scheme)
-	require.Contains(t, conf.SchemeManagers, id)
-	require.Contains(t, conf.DisabledSchemeManagers, id)
-	require.Equal(t, SchemeManagerStatusInvalidSignature, conf.SchemeManagers[id].Status)
+	require.Contains(t, conf.Snapshot().SchemeManagers, id)
+	require.Contains(t, conf.Snapshot().DisabledSchemeManagers, id)
+	require.Equal(t, SchemeManagerStatusInvalidSignature, conf.Snapshot().SchemeManagers[id].Status)
 }
 
 func TestParseIrmaConfigurationLeftoverTempDir(t *testing.T) {
@@ -316,17 +316,17 @@ func TestInvalidIrmaConfigurationRestoreFromRemote(t *testing.T) {
 	// check that restoring works
 	err = conf.ParseOrRestoreFolder()
 	require.NoError(t, err)
-	require.Empty(t, conf.DisabledSchemeManagers)
+	require.Empty(t, conf.Snapshot().DisabledSchemeManagers)
 
 	// switch to correct assets, and parse again to check that ParseOrRestoreFolder
 	// left the folder in a consistent state
 	conf.assets = filepath.Join("..", "testdata", "irma_configuration")
 	err = conf.ParseFolder()
 	require.NoError(t, err)
-	require.Empty(t, conf.DisabledSchemeManagers)
+	require.Empty(t, conf.Snapshot().DisabledSchemeManagers)
 
-	require.Contains(t, conf.SchemeManagers, NewSchemeManagerIdentifier("irma-demo"))
-	require.Contains(t, conf.CredentialTypes, NewCredentialTypeIdentifier("irma-demo.RU.studentCard"))
+	require.Contains(t, conf.Snapshot().SchemeManagers, NewSchemeManagerIdentifier("irma-demo"))
+	require.Contains(t, conf.Snapshot().CredentialTypes, NewCredentialTypeIdentifier("irma-demo.RU.studentCard"))
 }
 
 func TestInvalidIrmaConfigurationRestoreFromAssets(t *testing.T) {
@@ -340,30 +340,30 @@ func TestInvalidIrmaConfigurationRestoreFromAssets(t *testing.T) {
 	// Fails: no remote and the version in the assets is broken
 	err = conf.ParseOrRestoreFolder()
 	require.Error(t, err)
-	require.NotEmpty(t, conf.DisabledSchemeManagers)
+	require.NotEmpty(t, conf.Snapshot().DisabledSchemeManagers)
 
 	// Try again from correct assets
 	conf.assets = filepath.Join("..", "testdata", "irma_configuration")
 	err = conf.ParseOrRestoreFolder()
 	require.NoError(t, err)
-	require.Empty(t, conf.DisabledSchemeManagers)
+	require.Empty(t, conf.Snapshot().DisabledSchemeManagers)
 
 	// parse again to check that ParseOrRestoreFolder left the folder in a consistent state
 	err = conf.ParseFolder()
 	require.NoError(t, err)
-	require.Empty(t, conf.DisabledSchemeManagers)
+	require.Empty(t, conf.Snapshot().DisabledSchemeManagers)
 
-	require.Contains(t, conf.SchemeManagers, NewSchemeManagerIdentifier("irma-demo"))
-	require.Contains(t, conf.CredentialTypes, NewCredentialTypeIdentifier("irma-demo.RU.studentCard"))
-	require.Contains(t, conf.RequestorSchemes, NewRequestorSchemeIdentifier("test-requestors"))
-	require.Contains(t, conf.Requestors, "localhost")
+	require.Contains(t, conf.Snapshot().SchemeManagers, NewSchemeManagerIdentifier("irma-demo"))
+	require.Contains(t, conf.Snapshot().CredentialTypes, NewCredentialTypeIdentifier("irma-demo.RU.studentCard"))
+	require.Contains(t, conf.Snapshot().RequestorSchemes, NewRequestorSchemeIdentifier("test-requestors"))
+	require.Contains(t, conf.Snapshot().Requestors, "localhost")
 }
 
 func TestParseIrmaConfiguration(t *testing.T) {
 	conf := parseConfiguration(t)
 
-	require.Contains(t, conf.SchemeManagers, NewSchemeManagerIdentifier("irma-demo"))
-	require.Contains(t, conf.SchemeManagers, NewSchemeManagerIdentifier("test"))
+	require.Contains(t, conf.Snapshot().SchemeManagers, NewSchemeManagerIdentifier("irma-demo"))
+	require.Contains(t, conf.Snapshot().SchemeManagers, NewSchemeManagerIdentifier("test"))
 
 	pk, err := conf.PublicKey(NewIssuerIdentifier("irma-demo.RU"), 0)
 	require.NoError(t, err)
@@ -371,32 +371,32 @@ func TestParseIrmaConfiguration(t *testing.T) {
 	require.NotNil(t, pk.N, "irma-demo.RU public key has no modulus")
 	require.Equal(t,
 		"Irma Demo",
-		conf.SchemeManagers[NewSchemeManagerIdentifier("irma-demo")].Name["en"],
+		conf.Snapshot().SchemeManagers[NewSchemeManagerIdentifier("irma-demo")].Name["en"],
 		"irma-demo scheme manager has unexpected name")
 	require.Equal(t,
 		"Demo Radboud University Nijmegen",
-		conf.Issuers[NewIssuerIdentifier("irma-demo.RU")].Name["en"],
+		conf.Snapshot().Issuers[NewIssuerIdentifier("irma-demo.RU")].Name["en"],
 		"irma-demo.RU issuer has unexpected name")
 	require.Equal(t,
 		"Demo Student Card",
-		conf.CredentialTypes[NewCredentialTypeIdentifier("irma-demo.RU.studentCard")].Name["en"],
+		conf.Snapshot().CredentialTypes[NewCredentialTypeIdentifier("irma-demo.RU.studentCard")].Name["en"],
 		"irma-demo.RU.studentCard has unexpected name")
 
 	require.Equal(t,
 		"studentID",
-		conf.CredentialTypes[NewCredentialTypeIdentifier("irma-demo.RU.studentCard")].AttributeTypes[2].ID,
+		conf.Snapshot().CredentialTypes[NewCredentialTypeIdentifier("irma-demo.RU.studentCard")].AttributeTypes[2].ID,
 		"irma-demo.RU.studentCard.studentID has unexpected name")
 
 	// Hash algorithm pseudocode:
 	// Base64(SHA256("irma-demo.RU.studentCard")[0:16])
-	require.Contains(t, conf.reverseHashes, "1stqlPad5edpfS1Na1U+DA==",
+	require.Contains(t, conf.Snapshot().reverseHashes, "1stqlPad5edpfS1Na1U+DA==",
 		"irma-demo.RU.studentCard had improper hash")
-	require.Contains(t, conf.reverseHashes, "CLjnADMBYlFcuGOT7Z0xRg==",
+	require.Contains(t, conf.Snapshot().reverseHashes, "CLjnADMBYlFcuGOT7Z0xRg==",
 		"irma-demo.MijnOverheid.root had improper hash")
 
 	id := NewRequestorSchemeIdentifier("test-requestors")
-	require.Contains(t, conf.RequestorSchemes, id)
-	require.Equal(t, conf.Requestors["localhost"], conf.RequestorSchemes[id].requestors[0])
+	require.Contains(t, conf.Snapshot().RequestorSchemes, id)
+	require.Equal(t, conf.Snapshot().Requestors["localhost"], conf.Snapshot().RequestorSchemes[id].requestors[0])
 }
 
 func TestInstallScheme(t *testing.T) {
@@ -417,16 +417,16 @@ func TestInstallScheme(t *testing.T) {
 		"http://localhost:48681/irma_configuration/test-requestors",
 	))
 
-	require.Contains(t, conf.SchemeManagers, NewSchemeManagerIdentifier("test"))
-	require.Contains(t, conf.CredentialTypes, NewCredentialTypeIdentifier("test.test.email"))
-	require.Contains(t, conf.RequestorSchemes, NewRequestorSchemeIdentifier("test-requestors"))
-	require.Contains(t, conf.Requestors, "localhost")
+	require.Contains(t, conf.Snapshot().SchemeManagers, NewSchemeManagerIdentifier("test"))
+	require.Contains(t, conf.Snapshot().CredentialTypes, NewCredentialTypeIdentifier("test.test.email"))
+	require.Contains(t, conf.Snapshot().RequestorSchemes, NewRequestorSchemeIdentifier("test-requestors"))
+	require.Contains(t, conf.Snapshot().Requestors, "localhost")
 
 	require.NoError(t, conf.DangerousTOFUInstallScheme(
 		"http://localhost:48681/irma_configuration/irma-demo",
 	))
-	require.Contains(t, conf.SchemeManagers, NewSchemeManagerIdentifier("irma-demo"))
-	require.Contains(t, conf.Issuers, NewIssuerIdentifier("irma-demo.MijnOverheid"))
+	require.Contains(t, conf.Snapshot().SchemeManagers, NewSchemeManagerIdentifier("irma-demo"))
+	require.Contains(t, conf.Snapshot().Issuers, NewIssuerIdentifier("irma-demo.MijnOverheid"))
 	sk, err := conf.PrivateKeys.Get(NewIssuerIdentifier("irma-demo.MijnOverheid"), 2)
 	require.NoError(t, err)
 	require.NotNil(t, sk)
@@ -1152,7 +1152,7 @@ func TestWizardConstructed(t *testing.T) {
 func TestWizardFromScheme(t *testing.T) {
 	conf := parseConfiguration(t)
 	id := NewIssueWizardIdentifier("test-requestors.test-requestor.testwizard")
-	wizard := conf.Requestors["localhost"].Wizards[id]
+	wizard := conf.Snapshot().Requestors["localhost"].Wizards[id]
 
 	var expected []IssueWizardItem
 	require.NoError(t, json.Unmarshal(
@@ -1390,14 +1390,14 @@ func TestIssueWizardItemValidation(t *testing.T) {
 
 	credTypeID2 := credid("a.b.a")
 	conf.CredentialTypes[credTypeID2] = credtype(credTypeID2.String())
-	conf.CredentialTypes[credTypeID].Dependencies = CredentialDependencies{
+	conf.Snapshot().CredentialTypes[credTypeID].Dependencies = CredentialDependencies{
 		{
 			{credTypeID2},
 		},
 	}
 
 	translation := trivialTranslation("Age limit")
-	conf.CredentialTypes[credTypeID2].FAQSummary = &translation
+	conf.Snapshot().CredentialTypes[credTypeID2].FAQSummary = &translation
 
 	require.NoError(t, tester.validate(conf))
 }
@@ -1423,11 +1423,11 @@ func TestIssueWizardFAQSummariesValidation(t *testing.T) {
 	require.EqualError(t, tester.validate(conf), "Wizard item text field incomplete for item with credential type: a.a.a")
 
 	tester.Text = nil
-	conf.CredentialTypes[credTypeID].FAQSummary = &TranslatedString{"en": "text"}
+	conf.Snapshot().CredentialTypes[credTypeID].FAQSummary = &TranslatedString{"en": "text"}
 	require.EqualError(t, tester.validate(conf), "FAQSummary missing for: a.a.a")
 
 	tester.Text = &TranslatedString{"en": "text", "nl": "tekst"}
-	conf.CredentialTypes[credTypeID].Dependencies = CredentialDependencies{
+	conf.Snapshot().CredentialTypes[credTypeID].Dependencies = CredentialDependencies{
 		{
 			{credid("a.b.a")},
 		},
@@ -1601,7 +1601,7 @@ func TestCredentialDependencies_UnmarshalXML(t *testing.T) {
 func TestSchemeLanguageValidation(t *testing.T) {
 	conf := parseConfiguration(t)
 	langs := []string{"en", "nl"}
-	testScheme := conf.SchemeManagers[NewSchemeManagerIdentifier("test")]
+	testScheme := conf.Snapshot().SchemeManagers[NewSchemeManagerIdentifier("test")]
 
 	// - The test scheme misses some translations but has no languages defined
 	// - The irma-demo and test-requestors schemes have en, nl defined and everything is translated
@@ -1622,7 +1622,7 @@ func TestSchemeLanguageValidation(t *testing.T) {
 
 	// Validate some individual translated strings
 	require.Empty(t, testScheme.Description.validate(langs))
-	require.Equal(t, langs, conf.CredentialTypes[NewCredentialTypeIdentifier("test.test.email")].IssueURL.validate(langs))
+	require.Equal(t, langs, conf.Snapshot().CredentialTypes[NewCredentialTypeIdentifier("test.test.email")].IssueURL.validate(langs))
 }
 
 func TestDeleteScheme(t *testing.T) {
@@ -1649,7 +1649,7 @@ func TestDeleteScheme(t *testing.T) {
 	err = conf.ParseFolder()
 	require.NoError(t, err)
 	for _, scheme := range readOnlySchemes {
-		require.Contains(t, conf.SchemeManagers, scheme)
+		require.Contains(t, conf.Snapshot().SchemeManagers, scheme)
 	}
 
 	schemeToInstall := NewSchemeManagerIdentifier("test2")
@@ -1658,24 +1658,24 @@ func TestDeleteScheme(t *testing.T) {
 
 	err = conf.InstallScheme("http://localhost:48681/irma_configuration/"+schemeToInstall.String(), pkBytes)
 	require.NoError(t, err)
-	require.Contains(t, conf.SchemeManagers, schemeToInstall)
+	require.Contains(t, conf.Snapshot().SchemeManagers, schemeToInstall)
 	for _, scheme := range readOnlySchemes {
-		require.Contains(t, conf.SchemeManagers, scheme)
+		require.Contains(t, conf.Snapshot().SchemeManagers, scheme)
 	}
 
 	// Check that we cannot delete a read-only asset scheme.
-	err = conf.DangerousDeleteScheme(conf.SchemeManagers[readOnlySchemes[0]])
+	err = conf.DangerousDeleteScheme(conf.Snapshot().SchemeManagers[readOnlySchemes[0]])
 	require.Error(t, err)
-	require.Contains(t, conf.SchemeManagers, schemeToInstall)
+	require.Contains(t, conf.Snapshot().SchemeManagers, schemeToInstall)
 	for _, scheme := range readOnlySchemes {
-		require.Contains(t, conf.SchemeManagers, scheme)
+		require.Contains(t, conf.Snapshot().SchemeManagers, scheme)
 	}
 
-	err = conf.DangerousDeleteScheme(conf.SchemeManagers[schemeToInstall])
+	err = conf.DangerousDeleteScheme(conf.Snapshot().SchemeManagers[schemeToInstall])
 	require.NoError(t, err)
-	require.NotContains(t, conf.SchemeManagers, schemeToInstall)
+	require.NotContains(t, conf.Snapshot().SchemeManagers, schemeToInstall)
 	for _, scheme := range readOnlySchemes {
-		require.Contains(t, conf.SchemeManagers, scheme)
+		require.Contains(t, conf.Snapshot().SchemeManagers, scheme)
 	}
 }
 
@@ -1725,14 +1725,14 @@ func TestInstallSchemeUnstableRemote(t *testing.T) {
 	require.NoError(t, err)
 	err = conf.InstallScheme(testSchemeURL, pkBytes)
 	require.Error(t, err)
-	require.NotContains(t, conf.SchemeManagers, testSchemeID)
+	require.NotContains(t, conf.Snapshot().SchemeManagers, testSchemeID)
 
 	// Check whether installing fails cleanly when no public key can be found (edge case)
 	err = os.Remove(pkPath)
 	require.NoError(t, err)
 	err = conf.DangerousTOFUInstallScheme(testSchemeURL)
 	require.Error(t, err)
-	require.NotContains(t, conf.SchemeManagers, testSchemeID)
+	require.NotContains(t, conf.Snapshot().SchemeManagers, testSchemeID)
 
 	// Stop unstable scheme server
 	require.NoError(t, unstableSchemeServer.Close())
@@ -1744,7 +1744,7 @@ func TestInstallSchemeUnstableRemote(t *testing.T) {
 	// Check whether we can successfully install the scheme using a stable remote
 	err = conf.InstallScheme(testSchemeURL, pkBytes)
 	require.NoError(t, err)
-	require.Contains(t, conf.SchemeManagers, testSchemeID)
+	require.Contains(t, conf.Snapshot().SchemeManagers, testSchemeID)
 
 	err = conf.ParseFolder()
 	require.NoError(t, err)

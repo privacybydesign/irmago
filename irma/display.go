@@ -36,7 +36,7 @@ func (at *AttributeType) ResolveTexts(locale string) (displayName *string, descr
 // ToTrustedParty builds a TrustedParty for an issuer, including its logo and
 // the scheme manager as parent. Each party resolves its own text bundle.
 func (issuer *Issuer) ToTrustedParty(conf *Configuration, locale string) clientmodels.TrustedParty {
-	scheme := conf.SchemeManagers[issuer.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[issuer.SchemeManagerIdentifier()]
 	parent := clientmodels.TrustedParty{
 		Id:       scheme.Identifier().String(),
 		Name:     clientmodels.Resolve(clientmodels.TranslatedString(scheme.Name), locale),

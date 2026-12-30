@@ -225,7 +225,7 @@ func TestZZPocBHonestBlindIssuanceAccepted(t *testing.T) {
 
 	// The wallet commits to its secret and its user share of the random blind attribute
 	// (votingnumber), at exactly the credential type's random blind attribute indices.
-	rb := conf.CredentialTypes[stempas].RandomBlindAttributeIndices()
+	rb := conf.Snapshot().CredentialTypes[stempas].RandomBlindAttributeIndices()
 	require.Equal(t, []int{2}, rb) // credential attribute indices: 1 = metadata, 2 = election, 3 = votingnumber
 	builder, err := gabi.NewCredentialBuilder(pk, request.GetContext(), secret, nonce2, nil, rb)
 	require.NoError(t, err)

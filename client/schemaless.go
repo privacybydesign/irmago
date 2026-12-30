@@ -17,7 +17,7 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 	locale := client.locale()
 	result := []*clientmodels.CredentialStoreItem{}
 
-	for _, cred := range irmaConfig.CredentialTypes {
+	for _, cred := range irmaConfig.Snapshot().CredentialTypes {
 		if !cred.IsInCredentialStore {
 			continue
 		}
@@ -27,7 +27,7 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 		}
 
 		issuerId := cred.IssuerIdentifier()
-		issuer, ok := irmaConfig.Issuers[issuerId]
+		issuer, ok := irmaConfig.Snapshot().Issuers[issuerId]
 
 		if !ok {
 			return nil, fmt.Errorf("failed to get issuer info for %s", issuerId.String())
@@ -143,14 +143,14 @@ func createCredentialDescriptor(
 	locale string,
 ) (*clientmodels.CredentialDescriptor, error) {
 	id := attrs[0].Type.CredentialTypeIdentifier()
-	info, ok := irmaConfig.CredentialTypes[id]
+	info, ok := irmaConfig.Snapshot().CredentialTypes[id]
 
 	if !ok {
 		return nil, fmt.Errorf("failed to find credential info for %s", id.String())
 	}
 
 	issuerId := info.IssuerIdentifier()
-	issuer := irmaConfig.Issuers[issuerId]
+	issuer := irmaConfig.Snapshot().Issuers[issuerId]
 	attributes := []clientmodels.Attribute{}
 
 	// only put the requested attributes in the descriptor
@@ -203,14 +203,14 @@ func issueURLUnlessDeprecated(irmaConfig *irma.Configuration, id irma.Credential
 }
 
 func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialTypeIdentifier, locale string) (*clientmodels.CredentialDescriptor, error) {
-	info, ok := irmaConfig.CredentialTypes[id]
+	info, ok := irmaConfig.Snapshot().CredentialTypes[id]
 
 	if !ok {
 		return nil, fmt.Errorf("failed to find credential info for %s", id.String())
 	}
 
 	issuerId := info.IssuerIdentifier()
-	issuer := irmaConfig.Issuers[issuerId]
+	issuer := irmaConfig.Snapshot().Issuers[issuerId]
 	attributes := []clientmodels.Attribute{}
 
 	for _, at := range sortedAttributeTypes(info.AttributeTypes) {
@@ -295,7 +295,7 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 		} else
 		// if there's no existing one we create a new one
 		{
-			info, ok := irmaConfig.CredentialTypes[id]
+			info, ok := irmaConfig.Snapshot().CredentialTypes[id]
 
 			if !ok {
 				addProblematic(instanceHash, format, cred.Hash, id.String(),
@@ -304,7 +304,7 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 			}
 
 			issuerId := info.IssuerIdentifier()
-			issuer := irmaConfig.Issuers[issuerId]
+			issuer := irmaConfig.Snapshot().Issuers[issuerId]
 			attributes := []clientmodels.Attribute{}
 
 			for _, at := range sortedAttributeTypes(info.AttributeTypes) {
@@ -406,7 +406,7 @@ func (client *Client) getCredentialsIncludingKeyshare() ([]*clientmodels.Credent
 // filterOutKeyshareCredentials removes credentials that are used for keyshare server enrollment.
 func filterOutKeyshareCredentials(conf *irma.Configuration, creds irma.CredentialInfoList) irma.CredentialInfoList {
 	keyshareCredTypes := make(map[irma.CredentialTypeIdentifier]struct{})
-	for _, scheme := range conf.SchemeManagers {
+	for _, scheme := range conf.Snapshot().SchemeManagers {
 		if scheme.KeyshareAttribute != "" {
 			credType := irma.NewAttributeTypeIdentifier(scheme.KeyshareAttribute).CredentialTypeIdentifier()
 			keyshareCredTypes[credType] = struct{}{}
