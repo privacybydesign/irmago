@@ -576,7 +576,7 @@ func LogMiddleware(typ string, opts LogOptions) func(next http.Handler) http.Han
 					resp = nil // avoid printing stacktraces and SSE in response
 				}
 				if ww.Header().Get("Cache-Control") == "no-store" {
-					resp = nil // a response that may not be stored does not belong in the log either
+					resp = nil // may contain personal data
 				}
 				var hexencode bool
 				if opts.EncodeBinary && !strings.HasPrefix(ww.Header().Get("Content-Type"), "application/json") {

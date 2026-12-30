@@ -97,7 +97,6 @@ func TestPostgresDBLinkedEmails(t *testing.T) {
 		{Email: "deleting@example.com", DeleteInProgress: true},
 	}, emails)
 
-	// No addresses must be [] in JSON, not null
 	emails, err = db.linkedEmails(ctx, carol)
 	require.NoError(t, err)
 	require.Equal(t, "[]", server.ToJson(emails))

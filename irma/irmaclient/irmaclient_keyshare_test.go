@@ -142,7 +142,7 @@ func TestKeyshareLinkedEmails(t *testing.T) {
 	kss.token = ""
 	requirePinThenEmails()
 
-	// A token that looks valid to us but that the server refuses, as it is from before a PIN change
+	// Token from before a PIN change: only the server can tell it is invalid
 	oldToken := kss.token
 	client.KeyshareChangePin("12345", "54321")
 	require.NoError(t, <-handler.c)
@@ -150,7 +150,7 @@ func TestKeyshareLinkedEmails(t *testing.T) {
 	_, err := client.KeyshareLinkedEmails(schemeID)
 	require.ErrorIs(t, err, ErrKeysharePinRequired)
 
-	// An existing user without a registered public key: entering the PIN registers it
+	// User without a registered public key
 	kss.Username = "legacyuser"
 	kss.token = ""
 	kss.ChallengeResponse = false
@@ -165,7 +165,6 @@ func TestKeyshareLinkedEmails(t *testing.T) {
 	require.NotContains(t, logs.String(), "example.com")
 }
 
-// A failure must be an error, and not look like an account without linked email addresses.
 func TestKeyshareLinkedEmailsServerFailure(t *testing.T) {
 	schemeID := irma.NewSchemeManagerIdentifier("test")
 	ks := testkeyshare.StartKeyshareServer(t, irma.Logger, schemeID, 0)

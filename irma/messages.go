@@ -399,7 +399,6 @@ type KeyshareAuthResponseClaims struct {
 	KeyshareAuthResponseData
 }
 
-// KeyshareLinkedEmail is an email address that is linked to a keyshare server account.
 type KeyshareLinkedEmail struct {
 	Email            string `json:"email"`
 	DeleteInProgress bool   `json:"delete_in_progress"`

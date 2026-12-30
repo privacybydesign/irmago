@@ -19,8 +19,7 @@ type MemoryDB struct {
 	users       map[string]UserSecrets
 	pinCounters map[string]int
 
-	// LinkedEmails holds the linked email addresses per username, for tests to fill
-	// before the server starts.
+	// LinkedEmails per username, to be filled by tests
 	LinkedEmails map[string][]irma.KeyshareLinkedEmail
 }
 

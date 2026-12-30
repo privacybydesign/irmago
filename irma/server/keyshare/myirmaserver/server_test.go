@@ -187,7 +187,6 @@ func TestServerUserData(t *testing.T) {
 	test.HTTPGet(t, client, "http://localhost:8081/user", nil, 200, &userdata)
 	assert.Equal(t, []userEmail{{Email: "test@github.com", DeleteInProgress: false}}, userdata.Emails)
 
-	// This header keeps the email addresses out of caches and out of the log: see server.LogMiddleware
 	res, err := client.Get("http://localhost:8081/user")
 	require.NoError(t, err)
 	require.NoError(t, res.Body.Close())

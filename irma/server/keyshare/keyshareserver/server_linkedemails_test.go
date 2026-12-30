@@ -57,7 +57,6 @@ func TestLinkedEmails(t *testing.T) {
 	}
 	defer stop()
 
-	// Log everything there is to log
 	var logs bytes.Buffer
 	level, out := irma.Logger.GetLevel(), irma.Logger.Out
 	irma.Logger.SetLevel(logrus.TraceLevel)
@@ -76,7 +75,7 @@ func TestLinkedEmails(t *testing.T) {
 	require.Equal(t, "success", status.Status)
 	token := status.Message
 
-	// The accounts of createDB share a token ID, which real accounts never do, so add a fresh one
+	// The accounts of createDB share a token ID, unlike real ones
 	otherSecrets, err := keyshareServer.core.NewUserSecrets(linkedEmailsTestPin, nil)
 	require.NoError(t, err)
 	require.NoError(t, db.AddUser(context.Background(), &User{Username: "otheruser", Secrets: UserSecrets(otherSecrets)}))
@@ -88,7 +87,6 @@ func TestLinkedEmails(t *testing.T) {
 	require.Equal(t, "success", status.Status)
 	otherToken := status.Message
 
-	// Own account
 	res, body := linkedEmailsRequest(t, "testusername", token)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Equal(t, "no-store", res.Header.Get("Cache-Control"))
@@ -97,17 +95,15 @@ func TestLinkedEmails(t *testing.T) {
 		{"email": "b@example.com", "delete_in_progress": true}
 	]`, body)
 
-	// Own account without linked addresses
 	res, body = linkedEmailsRequest(t, "otheruser", otherToken)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.JSONEq(t, `[]`, body)
 
-	// Token of another account, no token, garbage
 	requireLinkedEmailsRefused(t, "testusername", otherToken)
 	requireLinkedEmailsRefused(t, "testusername", "")
 	requireLinkedEmailsRefused(t, "testusername", "ey.ey.ey")
 
-	// Expired token: the valid one, with only its expiry changed
+	// Expired token
 	bts, err := os.ReadFile(filepath.Join(test.FindTestdataFolder(t), "jwtkeys", "test-kss-sk-0.pem"))
 	require.NoError(t, err)
 	serverKey, err := jwt.ParseRSAPrivateKeyFromPEM(bts)
@@ -122,7 +118,7 @@ func TestLinkedEmails(t *testing.T) {
 		return signed
 	}
 	res, _ = linkedEmailsRequest(t, "testusername", resign(time.Now().Add(time.Minute)))
-	require.Equal(t, http.StatusOK, res.StatusCode) // so it is really the expiry that is refused below
+	require.Equal(t, http.StatusOK, res.StatusCode)
 	requireLinkedEmailsRefused(t, "testusername", resign(time.Now().Add(-time.Second)))
 
 	// Token from before a PIN change
@@ -137,7 +133,7 @@ func TestLinkedEmails(t *testing.T) {
 	require.Equal(t, "success", status.Status)
 	requireLinkedEmailsRefused(t, "testusername", token)
 
-	// Stop first, so that everything has been logged
+	// Wait until everything has been logged
 	stop()
 	require.Contains(t, logs.String(), "/api/v2/users/emails")
 	require.Contains(t, logs.String(), "<= response")

@@ -1232,16 +1232,12 @@ func (client *IrmaClient) KeyshareVerifyPin(
 	return success, tries, blocked, err
 }
 
-// ErrKeysharePinRequired means that the keyshare server only answers after the user has entered
-// their PIN: call KeyshareVerifyPin, and then retry once. If the retry returns this error again,
-// treat it as any other error and do not ask for the PIN again: another PIN does not help when,
-// for example, the clock of the device is minutes ahead or the account has been deleted.
+// ErrKeysharePinRequired means that KeyshareVerifyPin must be called first. Retry only once after
+// that: a deleted account or a wrong device clock keeps giving this error.
 var ErrKeysharePinRequired = errors.New("keyshare server requires PIN verification")
 
-// KeyshareLinkedEmails returns the email addresses that are linked to the user's account at the
-// keyshare server of the specified scheme. It uses the token of the last successful PIN
-// verification, and returns ErrKeysharePinRequired if there is none or it is no longer valid.
-// On any other error it is unknown whether email addresses are linked. The result is not stored.
+// KeyshareLinkedEmails returns the email addresses linked to the user's keyshare server account,
+// or ErrKeysharePinRequired without a valid token from KeyshareVerifyPin.
 func (client *IrmaClient) KeyshareLinkedEmails(schemeID irma.SchemeManagerIdentifier) ([]irma.KeyshareLinkedEmail, error) {
 	scheme := client.Configuration.SchemeManagers[schemeID]
 	kss := client.keyshareServers[schemeID]
@@ -1255,7 +1251,7 @@ func (client *IrmaClient) KeyshareLinkedEmails(schemeID irma.SchemeManagerIdenti
 	transport := irma.NewHTTPTransport(scheme.KeyshareServer, !client.Preferences.DeveloperMode)
 	transport.SetHeader(kssUsernameHeader, kss.Username)
 	transport.SetHeader(kssAuthHeader, kss.token)
-	// Not transport.Get(), because that logs the response, and with it the email addresses.
+	// Not transport.Get(): that logs the email addresses
 	bts, err := transport.GetBytes("api/v2/users/emails")
 	if err != nil {
 		if serr, ok := err.(*irma.SessionError); ok && serr.RemoteStatus == http.StatusForbidden {

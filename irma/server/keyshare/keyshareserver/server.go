@@ -135,7 +135,6 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/prove/getResponse", s.handleResponseV2)
 			r.Post("/prove/getResponseLinkable", s.handleResponseV2Linkable)
 
-			// User management
 			r.Get("/users/emails", s.handleLinkedEmails)
 		})
 	})
@@ -733,10 +732,10 @@ func (s *Server) handleRenewKeyshareAttribute(w http.ResponseWriter, r *http.Req
 
 // /api/v2/users/emails
 func (s *Server) handleLinkedEmails(w http.ResponseWriter, r *http.Request) {
-	// Keeps the email addresses out of caches, and out of our own log: see server.LogMiddleware
+	// Also keeps the response out of our log, see server.LogMiddleware
 	w.Header().Set("Cache-Control", "no-store")
 
-	// authorizationMiddleware does not refuse anything, so we have to do that here
+	// authorizationMiddleware does not refuse anything
 	if !r.Context().Value("hasValidAuthorization").(bool) {
 		s.conf.Logger.Warn("Could not return linked email addresses due to invalid authorization")
 		server.WriteError(w, server.ErrorInvalidJWT, "")

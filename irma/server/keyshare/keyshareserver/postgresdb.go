@@ -281,7 +281,7 @@ func (db *postgresDB) addEmailVerification(ctx context.Context, user *User, emai
 }
 
 func (db *postgresDB) linkedEmails(ctx context.Context, user *User) ([]irma.KeyshareLinkedEmail, error) {
-	emails := []irma.KeyshareLinkedEmail{} // not nil, so that no addresses is [] in JSON instead of null
+	emails := []irma.KeyshareLinkedEmail{} // [] in JSON, not null
 	// Same conditions as user() in myirmaserver/postgresdb.go
 	err := db.db.QueryIterateContext(
 		ctx,
