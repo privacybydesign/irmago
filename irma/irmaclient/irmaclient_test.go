@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/privacybydesign/gabi/gabikeys"
 	"github.com/privacybydesign/gabi/signed"
@@ -572,6 +573,30 @@ func TestRemoveStorage(t *testing.T) {
 	// Check that the client has a new secret key
 	new_sk := *client.secretkey
 	require.NotEqual(t, old_sk, new_sk)
+}
+
+// Jobs are paused when a session starts and resumed when the last one ends. That has to work
+// while the job runner is still busy with the job that it had when it was paused.
+func TestJobsResumeWhileRunnerBusy(t *testing.T) {
+	storage, client, _ := parseStorage(t)
+	defer storage.Close()
+	defer client.Close()
+
+	busy, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	client.jobs <- func() { close(busy); <-release }
+	<-busy
+
+	client.PauseJobs()
+	client.StartJobs()
+	close(release)
+	time.Sleep(100 * time.Millisecond) // let the paused runner finish and stop first
+
+	client.jobs <- func() { close(done) }
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("jobs were not resumed")
+	}
 }
 
 func TestCredentialsConcurrency(t *testing.T) {

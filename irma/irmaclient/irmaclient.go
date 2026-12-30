@@ -78,9 +78,10 @@ type IrmaClient struct {
 	signer        Signer
 	sessions      sessions
 
-	jobs       chan func()   // queue of jobs to run
-	jobsPause  chan struct{} // sending pauses background jobs
-	jobsPaused bool
+	jobs      chan func()   // queue of jobs to run
+	jobsMutex sync.Mutex    // guards jobsPause and jobsDone
+	jobsPause chan struct{} // closing pauses background jobs; nil while paused
+	jobsDone  chan struct{} // closed when the last started job runner has stopped
 
 	credMutex sync.Mutex
 }
@@ -235,19 +236,26 @@ func (client *IrmaClient) reportError(err error) {
 // StartJobs performs scheduled background jobs in separate goroutines.
 // Pause pending jobs with PauseJobs().
 func (client *IrmaClient) StartJobs() {
+	client.jobsMutex.Lock()
+	defer client.jobsMutex.Unlock()
+
 	irma.Logger.Debug("starting jobs")
 	if client.jobsPause != nil {
 		irma.Logger.Debug("already running")
 		return
 	}
 
-	client.jobsPaused = false
-	client.jobsPause = make(chan struct{})
+	pause, done, previous := make(chan struct{}), make(chan struct{}), client.jobsDone
+	client.jobsPause, client.jobsDone = pause, done
 	go func() {
+		defer close(done)
+		// A paused runner may still be busy with its last job: jobs never run at the same time
+		if previous != nil {
+			<-previous
+		}
 		for {
 			select {
-			case <-client.jobsPause:
-				client.jobsPause = nil
+			case <-pause:
 				irma.Logger.Debug("jobs stopped")
 				return
 			case job := <-client.jobs:
@@ -261,13 +269,16 @@ func (client *IrmaClient) StartJobs() {
 
 // PauseJobs pauses background job processing.
 func (client *IrmaClient) PauseJobs() {
+	client.jobsMutex.Lock()
+	defer client.jobsMutex.Unlock()
+
 	irma.Logger.Debug("pausing jobs")
-	if client.jobsPaused {
+	if client.jobsPause == nil {
 		irma.Logger.Debug("already paused")
 		return
 	}
-	client.jobsPaused = true
 	close(client.jobsPause)
+	client.jobsPause = nil
 }
 
 // refused tells whether verifiers no longer accept the credential: its issuer revoked it, or
