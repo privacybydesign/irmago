@@ -1793,3 +1793,26 @@ func TestEmptyConSatisfyDoesNotSwallowDisclosure(t *testing.T) {
 		require.Equal(t, "456", *attrs[0].RawValue)
 	})
 }
+
+// Sessions call Get for credential types without settings while the jobs of the server read
+// the settings. With -race, this fails when the map is not guarded.
+func TestRevocationSettingsConcurrency(t *testing.T) {
+	settings := RevocationSettings{}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		id := NewCredentialTypeIdentifier(fmt.Sprintf("scheme.issuer.cred%d", i%4))
+		wg.Go(func() {
+			for range 100 {
+				settings.Get(id).setUpdated(time.Now())
+				settings.Get(id).lastUpdated()
+				settings.Lookup(id)
+				for range settings.All() {
+				}
+			}
+		})
+	}
+	wg.Wait()
+	require.Len(t, settings, 4)
+	require.Nil(t, settings.Lookup(NewCredentialTypeIdentifier("scheme.issuer.other")))
+	require.Len(t, settings, 4, "Lookup added settings")
+}

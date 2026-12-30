@@ -15,11 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A scheme update, and parsing the schemes again, changed the maps of `irma.Configuration` in place while sessions and background jobs were reading them. Everything in this repository now reads `Configuration.Snapshot()`. The exported maps (`SchemeManagers`, `Issuers`, `CredentialTypes` and so on) are still there with the same contents, but reading them while a scheme update can run is as unsafe as it was: read `Snapshot()` instead.
 - Data races that `go test -race` reports, in code that several goroutines use at the same time:
   - In `irmaclient`, sessions added and removed credentials while the periodic revocation job read the same map, which can end the program. A lock now guards the map.
-  - In `irmaclient`, background jobs read the revocation witness of a credential while a session updated it.
+  - In `irmaclient`, background jobs and revocation updates read the revocation witness of a credential while another update changed it.
   - An `AttributeList` filled its cached strings, attribute map and hash without a lock. `AttributeList.Info` now returns a new `CredentialInfo` on each call, and `MetadataAttribute.PublicKey` no longer keeps the key.
   - `irma.NewHTTPTransport` wrote a logger that all transports shared, on every call.
   - `irma.SetLogger`, and each server that starts, wrote the logger again when it had not changed, while other goroutines were logging.
   - The time of the last revocation update was read by sessions while the update job wrote it, and the default revocation tolerance was written on first use instead of when the server starts.
+  - A server added revocation settings for a credential type that had none when the first session asked for them, while other sessions and the jobs of the server read the same map. Two such sessions at once could end the server. A lock now guards the map. `RevocationSettings.Lookup()` reads it without adding anything, and `RevocationSettings.All()` returns a copy to range over.
   - The next session in a chain of sessions got the attributes that earlier sessions disclosed only after it had started.
 - The background jobs of the client could stay paused until the end of the next session, when a session ended while the job runner was still busy with a job from before that session.
 - An OpenID4VCI session that started just as the previous one ended could fail: both used one field of the client for the running session.

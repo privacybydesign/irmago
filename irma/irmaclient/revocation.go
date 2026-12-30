@@ -137,9 +137,12 @@ func (client *IrmaClient) nonrevUpdate(id irma.CredentialTypeIdentifier, updates
 			continue
 		}
 		pkid := cred.Pk.Counter
+		client.credMutex.Lock() // another update may be changing the witness right now
+		index := cred.NonRevocationWitness.SignedAccumulator.Accumulator.Index
+		client.credMutex.Unlock()
 		l, present := lowest[pkid]
-		if !present || cred.NonRevocationWitness.SignedAccumulator.Accumulator.Index < l {
-			lowest[pkid] = cred.NonRevocationWitness.SignedAccumulator.Accumulator.Index
+		if !present || index < l {
+			lowest[pkid] = index
 		}
 	}
 

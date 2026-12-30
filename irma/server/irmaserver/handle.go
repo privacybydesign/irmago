@@ -539,7 +539,7 @@ func (s *Server) handleRevocationGetEvents(w http.ResponseWriter, r *http.Reques
 	min, _ := strconv.ParseUint(chi.URLParam(r, "min"), 10, 64)
 	max, _ := strconv.ParseUint(chi.URLParam(r, "max"), 10, 64)
 
-	if settings := s.conf.RevocationSettings[cred]; settings == nil || !settings.Server {
+	if settings := s.conf.RevocationSettings.Lookup(cred); settings == nil || !settings.Server {
 		server.WriteBinaryResponse(w, nil, server.RemoteError(server.ErrorInvalidRequest, "not supported by this server"))
 		return
 	}
@@ -579,7 +579,7 @@ func (s *Server) handleRevocationGetUpdateLatest(w http.ResponseWriter, r *http.
 		counter = &k
 	}
 
-	if settings := s.conf.RevocationSettings[cred]; settings == nil || !settings.Server {
+	if settings := s.conf.RevocationSettings.Lookup(cred); settings == nil || !settings.Server {
 		server.WriteBinaryResponse(w, nil, server.RemoteError(server.ErrorInvalidRequest, "not supported by this server"))
 		return
 	}
@@ -609,7 +609,7 @@ func (s *Server) handleRevocationPostIssuanceRecord(w http.ResponseWriter, r *ht
 	cred := irma.NewCredentialTypeIdentifier(chi.URLParam(r, "id"))
 	counter, _ := strconv.ParseUint(chi.URLParam(r, "counter"), 10, 32)
 
-	if settings := s.conf.RevocationSettings[cred]; settings == nil || !settings.Authority {
+	if settings := s.conf.RevocationSettings.Lookup(cred); settings == nil || !settings.Authority {
 		server.WriteBinaryResponse(w, nil, server.RemoteError(server.ErrorInvalidRequest, "not supported by this server"))
 		return
 	}
