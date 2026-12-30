@@ -503,24 +503,26 @@ func (conf *Configuration) KeyshareServerKeyFunc(scheme SchemeManagerIdentifier)
 // KeyshareServerPublicKey returns the i'th public key of the specified scheme.
 func (conf *Configuration) KeyshareServerPublicKey(schemeid SchemeManagerIdentifier, i int) (*rsa.PublicKey, error) {
 	id := kssPublicKeyIdentifier{schemeid, i}
-	if !conf.kssPublicKeys.IsSet(id) {
-		scheme := conf.Snapshot().SchemeManagers[schemeid]
-		pkbts, err := os.ReadFile(filepath.Join(scheme.path(), fmt.Sprintf("kss-%d.pem", i)))
-		if err != nil {
-			return nil, err
-		}
-		pkblk, _ := pem.Decode(pkbts)
-		genericPk, err := x509.ParsePKIXPublicKey(pkblk.Bytes)
-		if err != nil {
-			return nil, err
-		}
-		pk, ok := genericPk.(*rsa.PublicKey)
-		if !ok {
-			return nil, errors.New("Invalid keyshare server public key")
-		}
-		conf.kssPublicKeys.Set(id, pk)
+	// Read the cache once: a scheme update can empty it between two reads
+	if pk := conf.kssPublicKeys.Get(id); pk != nil {
+		return pk, nil
 	}
-	return conf.kssPublicKeys.Get(id), nil
+	scheme := conf.Snapshot().SchemeManagers[schemeid]
+	pkbts, err := os.ReadFile(filepath.Join(scheme.path(), fmt.Sprintf("kss-%d.pem", i)))
+	if err != nil {
+		return nil, err
+	}
+	pkblk, _ := pem.Decode(pkbts)
+	genericPk, err := x509.ParsePKIXPublicKey(pkblk.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	pk, ok := genericPk.(*rsa.PublicKey)
+	if !ok {
+		return nil, errors.New("Invalid keyshare server public key")
+	}
+	conf.kssPublicKeys.Set(id, pk)
+	return pk, nil
 }
 
 // IsInitialized indicates whether this instance has successfully been initialized.
@@ -639,6 +641,10 @@ func (conf *Configuration) clear() {
 	conf.IssueWizards = make(map[IssueWizardIdentifier]*IssueWizard)
 	conf.DisabledRequestorSchemes = make(map[RequestorSchemeIdentifier]*SchemeManagerError)
 	// The key caches are emptied, not replaced: other goroutines may be using them
+	if conf.state == nil { // not made by NewConfiguration, so it has no caches yet
+		conf.kssPublicKeys = concmap.New[kssPublicKeyIdentifier, *rsa.PublicKey]()
+		conf.publicKeys = concmap.New[PublicKeyIdentifier, *gabikeys.PublicKey]()
+	}
 	conf.kssPublicKeys.DeleteIf(func(kssPublicKeyIdentifier, *rsa.PublicKey) bool { return true })
 	conf.publicKeys.DeleteIf(func(PublicKeyIdentifier, *gabikeys.PublicKey) bool { return true })
 	conf.reverseHashes = make(map[string]CredentialTypeIdentifier)

@@ -183,6 +183,13 @@ func TestSnapshotDuringUpdate(t *testing.T) {
 	require.Empty(t, conf.Snapshot().CredentialTypes)
 }
 
+// A Configuration that was not made by NewConfiguration can still parse its folder.
+func TestParseFolderOfStructLiteral(t *testing.T) {
+	conf := &Configuration{Path: filepath.Join("..", "testdata", "irma_configuration")}
+	require.NoError(t, conf.ParseFolder())
+	require.Contains(t, conf.Snapshot().CredentialTypes, NewCredentialTypeIdentifier("irma-demo.RU.studentCard"))
+}
+
 func TestParseInvalidIrmaConfiguration(t *testing.T) {
 	// The description.xml of the scheme manager under this folder has been edited
 	// to invalidate the scheme manager signature
