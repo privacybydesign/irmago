@@ -930,10 +930,10 @@ func TestIssueNewCredTypeUpdateSchemeManager(t *testing.T) {
 	schemeid := irma.NewSchemeManagerIdentifier("irma-demo")
 	credid := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 
-	delete(client.Configuration.CredentialTypes, credid)
-	require.NotContains(t, client.Configuration.CredentialTypes, credid)
+	client.Configuration.Update(func() { delete(client.Configuration.CredentialTypes, credid) })
+	require.NotContains(t, client.Configuration.Snapshot().CredentialTypes, credid)
 
-	client.Configuration.SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
+	client.Configuration.Snapshot().SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	request := getIssuanceRequest(true)
 	_, err := client.Configuration.Download(request)
 	require.NoError(t, err)
@@ -949,10 +949,10 @@ func TestDisclosureNewCredTypeUpdateSchemeManager(t *testing.T) {
 	credid := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 	attrid := irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.level")
 
-	delete(client.Configuration.CredentialTypes, credid)
-	require.NotContains(t, client.Configuration.CredentialTypes, credid)
+	client.Configuration.Update(func() { delete(client.Configuration.CredentialTypes, credid) })
+	require.NotContains(t, client.Configuration.Snapshot().CredentialTypes, credid)
 
-	client.Configuration.SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
+	client.Configuration.Snapshot().SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	request := irma.NewDisclosureRequest(attrid)
 	_, err := client.Configuration.Download(request)
 	require.NoError(t, err)

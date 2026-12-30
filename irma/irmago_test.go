@@ -140,16 +140,47 @@ func TestUpdateConfiguration(t *testing.T) {
 	require.Contains(t, updated.RequestorSchemes, requestorschemeid)
 
 	// Check whether logo path is still correct
-	require.Contains(t, conf.Requestors, "localhost")
-	require.NotNil(t, conf.Requestors["localhost"].LogoPath)
-	require.Equal(t, *conf.Requestors["localhost"].LogoPath, logoPath)
+	require.Contains(t, conf.Snapshot().Requestors, "localhost")
+	require.NotNil(t, conf.Snapshot().Requestors["localhost"].LogoPath)
+	require.Equal(t, *conf.Snapshot().Requestors["localhost"].LogoPath, logoPath)
 
 	// The update added a requestor with a support address
-	require.Contains(t, conf.Requestors, "example.com")
-	require.Equal(t, "support@example.com", conf.Requestors["example.com"].SupportEmail)
-	require.Equal(t, "https://example.com/support", conf.Requestors["example.com"].SupportURL)
-	require.Empty(t, conf.Requestors["localhost"].SupportEmail)
-	require.Empty(t, conf.Requestors["localhost"].SupportURL)
+	require.Contains(t, conf.Snapshot().Requestors, "example.com")
+	require.Equal(t, "support@example.com", conf.Snapshot().Requestors["example.com"].SupportEmail)
+	require.Equal(t, "https://example.com/support", conf.Snapshot().Requestors["example.com"].SupportURL)
+	require.Empty(t, conf.Snapshot().Requestors["localhost"].SupportEmail)
+	require.Empty(t, conf.Snapshot().Requestors["localhost"].SupportURL)
+}
+
+// A reader keeps using the snapshot that it has while the schemes are parsed again or updated.
+func TestSnapshotDuringUpdate(t *testing.T) {
+	conf := parseConfiguration(t)
+	before := conf.Snapshot()
+	count := len(before.CredentialTypes)
+	require.NotZero(t, count)
+
+	// With -race, this fails when a reader can reach a map that an update changes
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for id := range conf.Snapshot().CredentialTypes {
+				conf.ContainsCredentialType(id)
+			}
+		}
+	}()
+	require.NoError(t, conf.ParseFolder())
+	close(stop)
+	<-done
+
+	conf.Update(func() { clear(conf.CredentialTypes) })
+	require.Len(t, before.CredentialTypes, count, "an update changed a snapshot that was already handed out")
+	require.Empty(t, conf.Snapshot().CredentialTypes)
 }
 
 func TestParseInvalidIrmaConfiguration(t *testing.T) {
