@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The client opens `av-vci://` links, the EU age verification profile's scheme for a credential offer, and refuses one that offers anything but proof of age (`eu.europa.ec.av.1`).
 - `POST /email/link` and `POST /email/link/finish` in `myirmaserver` let the app link an email address to its keyshare account with one disclosure session, without a MyYivi login. The first starts a session that asks for the keyshare attribute and an email attribute together, and returns a token. After the session the app sends that token to the second, which links the email address as `/email/add` does and tells the app whether that worked. There is no limit per client, so set one in the reverse proxy ([#744](https://github.com/privacybydesign/irmago/issues/744))
 
+### Fixed
+- Data races that `go test -race` reports, in code that several goroutines use at the same time:
+  - In `irmaclient`, sessions added and removed credentials while the periodic revocation job read the same map, which can end the program. A lock now guards the map.
+  - In `irmaclient`, background jobs read the revocation witness of a credential while a session updated it.
+  - An `AttributeList` filled its cached strings, attribute map and hash without a lock. `AttributeList.Info` now returns a new `CredentialInfo` on each call, and `MetadataAttribute.PublicKey` no longer keeps the key.
+  - `irma.NewHTTPTransport` wrote a logger that all transports shared, on every call.
+  - `irma.SetLogger`, and each server that starts, wrote the logger again when it had not changed, while other goroutines were logging.
+  - The time of the last revocation update was read by sessions while the update job wrote it, and the default revocation tolerance was written on first use instead of when the server starts.
+  - The next session in a chain of sessions got the attributes that earlier sessions disclosed only after it had started.
+- The background jobs of the client could stay paused until the end of the next session, when a session ended while the job runner was still busy with a job from before that session.
+- An OpenID4VCI session that started just as the previous one ended could fail: both used one field of the client for the running session.
+
 ## [1.7.2] - 2026-12-14
 ### Added
 - The wallet treats an idemix credential as revoked when verifiers refuse it because of the key that signed it: the credential was signed after that key's expiry date. An issuer can stop all credentials under its old keys at once by giving those keys the expiry date -1 in a scheme update. The wallet shows such a credential as revoked and no longer uses it in sessions. It works this out from the scheme each time, so a later scheme update that restores the keys makes the credential usable again.
