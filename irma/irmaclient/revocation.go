@@ -62,7 +62,10 @@ func (client *IrmaClient) initRevocation() {
 					break
 				}
 				speed := attrs.CredentialType().RevocationUpdateSpeed * 60 * 60
-				p := probability(cred.NonRevocationWitness.Updated, speed)
+				client.credMutex.Lock() // a session may be updating the witness right now
+				lastUpdated := cred.NonRevocationWitness.Updated
+				client.credMutex.Unlock()
+				p := probability(lastUpdated, speed)
 				if r < p {
 					irma.Logger.WithFields(logrus.Fields{
 						"random":      r,
@@ -213,7 +216,10 @@ func (client *IrmaClient) nonrevApplyUpdates(id irma.CredentialTypeIdentifier, c
 		// Asynchroniously update nonrevocation proof cache from updated witness
 		irma.Logger.WithField("credtype", id).Debug("scheduling nonrevocation cache update")
 		go func(cred *credential) {
-			if err := cred.NonrevPrepareCache(); err != nil {
+			client.credMutex.Lock() // the witness must not change while the cache is made from it
+			err := cred.NonrevPrepareCache()
+			client.credMutex.Unlock()
+			if err != nil {
 				client.reportError(err)
 			}
 		}(cred)
@@ -239,6 +245,8 @@ func (client *IrmaClient) nonrevPrepareCache(id irma.CredentialTypeIdentifier, i
 	if err != nil {
 		return err
 	}
+	client.credMutex.Lock() // the witness must not change while the cache is made from it
+	defer client.credMutex.Unlock()
 	return cred.NonrevPrepareCache()
 }
 
