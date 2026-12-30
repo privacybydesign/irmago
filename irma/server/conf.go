@@ -186,7 +186,9 @@ func (conf *Configuration) Check() error {
 	if conf.Logger == nil {
 		conf.Logger = NewLogger(conf.Verbose, conf.Quiet, conf.LogJSON)
 	}
-	Logger = conf.Logger
+	if Logger != conf.Logger { // no write if it is unchanged: see irma.SetLogger
+		Logger = conf.Logger
+	}
 	irma.SetLogger(conf.Logger)
 
 	// Use default session lifetimes if not specified
