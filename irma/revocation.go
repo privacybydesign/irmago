@@ -61,13 +61,29 @@ type (
 
 		// set to now whenever a new update is received, or when the RA indicates
 		// there are no new updates. Thus it specifies up to what time our nonrevocation
-		// guarantees lasts.
+		// guarantees lasts. Use lastUpdated() and setUpdated(): sessions and the job that fetches
+		// updates run at the same time.
 		updated time.Time
 	}
 
 	// RevocationSettings specifies per credential type what the revocation settings are.
 	RevocationSettings map[CredentialTypeIdentifier]*RevocationSetting
 )
+
+// revocationUpdatedMutex guards RevocationSetting.updated.
+var revocationUpdatedMutex sync.Mutex
+
+func (s *RevocationSetting) lastUpdated() time.Time {
+	revocationUpdatedMutex.Lock()
+	defer revocationUpdatedMutex.Unlock()
+	return s.updated
+}
+
+func (s *RevocationSetting) setUpdated(t time.Time) {
+	revocationUpdatedMutex.Lock()
+	defer revocationUpdatedMutex.Unlock()
+	s.updated = t
+}
 
 var (
 	ErrRevocationStateNotFound = errors.New("revocation state not found")
@@ -461,8 +477,7 @@ func (rs *RevocationStorage) updateAccumulatorTimes() error {
 		}
 
 		for _, update := range updates {
-			s := rs.settings.Get(id)
-			s.updated = time.Now()
+			rs.settings.Get(id).setUpdated(time.Now())
 
 			// POST record to listeners, if any, asynchroniously
 			rs.PostUpdate(id, update)
@@ -496,14 +511,14 @@ func (rs *RevocationStorage) SyncDB(id CredentialTypeIdentifier) error {
 		}
 	}
 	// bump updated even if no new records were added
-	rs.settings.Get(id).updated = time.Now()
+	rs.settings.Get(id).setUpdated(time.Now())
 	return nil
 }
 
 // SyncIfOld ensures that SyncDB will be called if the current revocation state
 // is older than the given maxage.
 func (rs *RevocationStorage) SyncIfOld(id CredentialTypeIdentifier, maxage uint64) error {
-	if rs.settings.Get(id).updated.Before(time.Now().Add(time.Duration(-maxage) * time.Second)) {
+	if rs.settings.Get(id).lastUpdated().Before(time.Now().Add(time.Duration(-maxage) * time.Second)) {
 		if err := rs.SyncDB(id); err != nil {
 			return err
 		}
@@ -609,6 +624,10 @@ func (rs *RevocationStorage) Load(debug bool, dbtype, connstr string, settings R
 	settings.fixSlash()
 	var t *CredentialTypeIdentifier
 	for id, s := range settings {
+		// Set the default now, so that Get() does not have to write it while the server is running
+		if s.Tolerance == 0 {
+			s.Tolerance = RevocationParameters.DefaultTolerance
+		}
 		if !s.Authority {
 			if s.Server && s.RevocationServerURL == "" {
 				return errors.Errorf("revocation server mode for %s requires URL to be configured", id.String())
@@ -715,7 +734,7 @@ func (rs *RevocationStorage) SetRevocationUpdates(b *BaseRequest) error {
 			tolerance = params.Tolerance
 		}
 		if err = rs.SyncIfOld(credid, tolerance/2); err != nil {
-			updated := settings.updated
+			updated := settings.lastUpdated()
 			if !updated.IsZero() {
 				Logger.WithError(err).Warnf(
 					"failed to fetch revocation updates for %s, nonrevocation is guaranteed only until %s ago",
