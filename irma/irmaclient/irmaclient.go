@@ -1233,7 +1233,9 @@ func (client *IrmaClient) KeyshareVerifyPin(
 }
 
 // ErrKeysharePinRequired means that the keyshare server only answers after the user has entered
-// their PIN: call KeyshareVerifyPin, and then retry.
+// their PIN: call KeyshareVerifyPin, and then retry once. If the retry returns this error again,
+// treat it as any other error and do not ask for the PIN again: another PIN does not help when,
+// for example, the clock of the device is minutes ahead or the account has been deleted.
 var ErrKeysharePinRequired = errors.New("keyshare server requires PIN verification")
 
 // KeyshareLinkedEmails returns the email addresses that are linked to the user's account at the
