@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/privacybydesign/gabi"
 	"github.com/privacybydesign/gabi/gabikeys"
@@ -304,9 +305,9 @@ func TestCandidatesFixedValueOffersIssuance(t *testing.T) {
 
 	// Sanity-check the fixture: the type must be non-singleton with a known IssueURL for the
 	// suggestion to be offered.
-	require.False(t, client.Configuration.CredentialTypes[credType].IsSingleton)
-	require.NotNil(t, client.Configuration.CredentialTypes[credType].IssueURL)
-	require.NotEmpty(t, *client.Configuration.CredentialTypes[credType].IssueURL)
+	require.False(t, client.Configuration.Snapshot().CredentialTypes[credType].IsSingleton)
+	require.NotNil(t, client.Configuration.Snapshot().CredentialTypes[credType].IssueURL)
+	require.NotEmpty(t, *client.Configuration.Snapshot().CredentialTypes[credType].IssueURL)
 
 	reqval := "456"
 	request := irma.NewDisclosureRequest(attrtype)
@@ -331,8 +332,8 @@ func TestCandidatesFixedValueOffersIssuance(t *testing.T) {
 	// Sibling case: a singleton credential type in the same fixed-value situation gets no
 	// issuance suggestion. The test scheme has no singleton type with an IssueURL, so flip the
 	// flag on the in-memory config for this type to exercise the !IsSingleton guard directly.
-	client.Configuration.CredentialTypes[credType].IsSingleton = true
-	defer func() { client.Configuration.CredentialTypes[credType].IsSingleton = false }()
+	client.Configuration.Snapshot().CredentialTypes[credType].IsSingleton = true
+	defer func() { client.Configuration.Snapshot().CredentialTypes[credType].IsSingleton = false }()
 
 	attrs, satisfiable, err = client.candidatesDisCon(request, request.Disclose[0])
 	require.NoError(t, err)
@@ -433,13 +434,13 @@ func TestRemoveSchemes(t *testing.T) {
 	irmaDemoSchemeID := irma.NewSchemeManagerIdentifier("irma-demo")
 	err = client.RemoveScheme(irmaDemoSchemeID)
 	require.NoError(t, err)
-	require.NotContains(t, client.Configuration.SchemeManagers, irmaDemoSchemeID)
+	require.NotContains(t, client.Configuration.Snapshot().SchemeManagers, irmaDemoSchemeID)
 
 	// Remove test scheme
 	testSchemeID := irma.NewSchemeManagerIdentifier("test")
 	err = client.RemoveScheme(testSchemeID)
 	require.NoError(t, err)
-	require.NotContains(t, client.Configuration.SchemeManagers, testSchemeID)
+	require.NotContains(t, client.Configuration.Snapshot().SchemeManagers, testSchemeID)
 
 	// Remove nonexistent scheme
 	err = client.RemoveScheme(irma.NewSchemeManagerIdentifier("nonexistent"))
@@ -449,9 +450,9 @@ func TestRemoveSchemes(t *testing.T) {
 	testRequestorsSchemeID := irma.NewRequestorSchemeIdentifier("test-requestors")
 	err = client.RemoveRequestorScheme(testRequestorsSchemeID)
 	require.NoError(t, err)
-	require.NotContains(t, client.Configuration.RequestorSchemes, testRequestorsSchemeID)
-	require.NotContains(t, client.Configuration.Requestors, testRequestorsSchemeID)
-	for wizardID := range client.Configuration.IssueWizards {
+	require.NotContains(t, client.Configuration.Snapshot().RequestorSchemes, testRequestorsSchemeID)
+	require.NotContains(t, client.Configuration.Snapshot().Requestors, testRequestorsSchemeID)
+	for wizardID := range client.Configuration.Snapshot().IssueWizards {
 		require.False(t, strings.HasPrefix(wizardID.String(), testRequestorsSchemeID.String()))
 	}
 
@@ -466,17 +467,17 @@ func TestWrongSchemeManager(t *testing.T) {
 	defer client.Close()
 
 	irmademo := irma.NewSchemeManagerIdentifier("irma-demo")
-	require.Contains(t, client.Configuration.SchemeManagers, irmademo)
+	require.Contains(t, client.Configuration.Snapshot().SchemeManagers, irmademo)
 	path := filepath.Join(handler.storage, "client", "irma_configuration", "irma-demo", "MijnOverheid", "description.xml")
 	require.NoError(t, os.WriteFile(path, []byte("overwrite to invalidate file signature"), 0600))
 
 	err := client.Configuration.ParseFolder()
 	_, ok := err.(*irma.SchemeManagerError)
 	require.True(t, ok)
-	require.Contains(t, client.Configuration.DisabledSchemeManagers, irmademo)
-	require.Contains(t, client.Configuration.SchemeManagers, irmademo)
+	require.Contains(t, client.Configuration.Snapshot().DisabledSchemeManagers, irmademo)
+	require.Contains(t, client.Configuration.Snapshot().SchemeManagers, irmademo)
 	require.NotEqual(t,
-		client.Configuration.SchemeManagers[irmademo].Status,
+		client.Configuration.Snapshot().SchemeManagers[irmademo].Status,
 		irma.SchemeManagerStatusValid,
 	)
 }
@@ -490,11 +491,11 @@ func TestCredentialInfoListNewAttribute(t *testing.T) {
 	credid := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 	attrid := irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.newAttribute")
 
-	scheme := client.Configuration.SchemeManagers[schemeid]
+	scheme := client.Configuration.Snapshot().SchemeManagers[schemeid]
 	scheme.URL = "http://localhost:48681/irma_configuration_updated/irma-demo"
 	require.NoError(t, client.Configuration.UpdateScheme(scheme, nil))
 	require.NoError(t, client.Configuration.ParseFolder())
-	require.NotNil(t, client.Configuration.CredentialTypes[credid].AttributeType(attrid))
+	require.NotNil(t, client.Configuration.Snapshot().CredentialTypes[credid].AttributeType(attrid))
 
 	// irma-demo.RU.studentCard.newAttribute now exists in the scheme but not in the instance in the testdata folder
 	for _, credinfo := range client.CredentialInfoList() {
@@ -574,6 +575,56 @@ func TestRemoveStorage(t *testing.T) {
 	// Check that the client has a new secret key
 	new_sk := *client.secretkey
 	require.NotEqual(t, old_sk, new_sk)
+}
+
+// Jobs are paused when a session starts and resumed when the last one ends. That has to work
+// while the job runner is still busy with the job that it had when it was paused.
+func TestJobsResumeWhileRunnerBusy(t *testing.T) {
+	storage, client, _ := parseStorage(t)
+	defer storage.Close()
+	defer client.Close()
+
+	busy, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	client.jobs <- func() { close(busy); <-release }
+	<-busy
+
+	client.PauseJobs()
+	client.StartJobs()
+	close(release)
+	time.Sleep(100 * time.Millisecond) // let the paused runner finish and stop first
+
+	client.jobs <- func() { close(done) }
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("jobs were not resumed")
+	}
+}
+
+// The periodic revocation job and the app read the credentials while a session replaces one.
+func TestAttributesConcurrency(t *testing.T) {
+	storage, client, _ := parseStorage(t)
+	defer storage.Close()
+	defer client.Close()
+	id := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
+
+	var grp sync.WaitGroup
+	grp.Go(func() {
+		for range 50 {
+			cred, err := client.credential(id, 0)
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.NoError(t, client.addCredential(cred)) // removes the old one first
+		}
+	})
+	grp.Go(func() {
+		for range 50 {
+			assert.NotEmpty(t, client.CredentialInfoList())
+		}
+	})
+	grp.Wait()
+	require.Len(t, client.attrs(id), 1)
 }
 
 func TestCredentialsConcurrency(t *testing.T) {

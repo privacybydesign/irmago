@@ -82,7 +82,7 @@ func TestIssuerKeyCutover(t *testing.T) {
 	// is still shown as revoked.
 	s.restartWallet(t)
 	require.Equal(t, map[string]bool{oldStudentID: true}, s.studentCardsRevoked())
-	s.client.Configuration.SchemeManagers[cutoverSchemeID].URL = scheme.url
+	s.client.Configuration.Snapshot().SchemeManagers[cutoverSchemeID].URL = scheme.url
 	requireCutOverKeys(t, s.client.Configuration, cutoverIssuerID, cutoverNewCounter)
 
 	// As long as the issuer only has an old private key, its server refuses to issue.
@@ -673,7 +673,7 @@ func (p *publishedScheme) sign(t *testing.T) {
 // scheme update.
 func (p *publishedScheme) updateTo(t *testing.T, confs ...*irma.Configuration) {
 	for _, conf := range confs {
-		scheme := conf.SchemeManagers[p.id]
+		scheme := conf.Snapshot().SchemeManagers[p.id]
 		require.NotNil(t, scheme)
 		scheme.URL = p.url
 		require.NoError(t, conf.UpdateScheme(scheme, nil))

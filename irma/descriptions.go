@@ -334,7 +334,7 @@ func populateDepTree(
 // is returned.
 func (deps credentialDependencies) get(id CredentialTypeIdentifier, conf *Configuration, creds map[CredentialTypeIdentifier]struct{}) []IssueWizardItem {
 	if _, present := deps[id]; !present {
-		deps[id] = conf.CredentialTypes[id].Dependencies.WizardContents().ChoosePath(conf, creds)
+		deps[id] = conf.Snapshot().CredentialTypes[id].Dependencies.WizardContents().ChoosePath(conf, creds)
 	}
 	return deps[id]
 }
@@ -797,7 +797,7 @@ func (ct *CredentialType) SchemeManagerIdentifier() SchemeManagerIdentifier {
 }
 
 func (ct *CredentialType) Logo(conf *Configuration) string {
-	scheme := conf.SchemeManagers[ct.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[ct.SchemeManagerIdentifier()]
 	path := filepath.Join(scheme.path(), ct.IssuerID, "Issues", ct.ID, "logo.png")
 	exists, err := common.PathExists(path)
 	if err != nil || !exists {
@@ -808,7 +808,7 @@ func (ct *CredentialType) Logo(conf *Configuration) string {
 
 // Logo returns the absolute path to the issuer's logo, or empty string if not present.
 func (issuer *Issuer) Logo(conf *Configuration) string {
-	scheme := conf.SchemeManagers[issuer.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[issuer.SchemeManagerIdentifier()]
 	path := filepath.Join(scheme.path(), issuer.ID, "logo.png")
 	exists, err := common.PathExists(path)
 	if err != nil || !exists {

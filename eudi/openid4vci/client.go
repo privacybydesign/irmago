@@ -31,7 +31,6 @@ type SdJwtVcStorageClient interface {
 type Client struct {
 	Configuration  *eudi.Configuration
 	httpClient     *http.Client
-	currentSession *session
 	holderVerifier *sdjwtvc.HolderVerificationProcessor
 
 	// vcdmHolderVerifier verifies received SD-JWT-secured VCDM credentials. The
@@ -189,7 +188,8 @@ func (client *Client) handleCredentialOffer(
 		return fmt.Errorf("failed to convert credential info list: %v", err)
 	}
 
-	client.currentSession = &session{
+	// Not kept in the client: sessions run on their own goroutines, and may overlap
+	s := &session{
 		id:                         sessionId,
 		credentialOffer:            credentialOffer,
 		credentialIssuerMetadata:   credentialIssuerMetadata,
@@ -207,11 +207,7 @@ func (client *Client) handleCredentialOffer(
 		redirectUri:                redirectUri,
 		knownTransactionCode:       knownTransactionCode,
 	}
-	defer func() {
-		client.currentSession = nil
-	}()
-
-	client.currentSession.perform()
+	s.perform()
 	return nil
 }
 

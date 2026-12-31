@@ -124,7 +124,7 @@ func (*PrivateKeyRingFolder) parseFilename(filename string) (*IssuerIdentifier, 
 }
 
 func (p *PrivateKeyRingFolder) readFile(filename string, id IssuerIdentifier) (*gabikeys.PrivateKey, error) {
-	scheme := p.conf.SchemeManagers[id.SchemeManagerIdentifier()]
+	scheme := p.conf.Snapshot().SchemeManagers[id.SchemeManagerIdentifier()]
 	if scheme == nil {
 		return nil, errors.Errorf("Private key of issuer %s belongs to unknown scheme", id.String())
 	}
@@ -267,13 +267,13 @@ func newPrivateKeyRingScheme(conf *Configuration) (*privateKeyRingScheme, error)
 }
 
 func (p *privateKeyRingScheme) counters(issuerid IssuerIdentifier) (i []uint, err error) {
-	scheme := p.conf.SchemeManagers[issuerid.SchemeManagerIdentifier()]
+	scheme := p.conf.Snapshot().SchemeManagers[issuerid.SchemeManagerIdentifier()]
 	return matchKeyPattern(filepath.Join(scheme.path(), issuerid.Name(), "PrivateKeys", "*"))
 }
 
 func (p *privateKeyRingScheme) Get(id IssuerIdentifier, counter uint) (*gabikeys.PrivateKey, error) {
 	schemeID := id.SchemeManagerIdentifier()
-	scheme := p.conf.SchemeManagers[schemeID]
+	scheme := p.conf.Snapshot().SchemeManagers[schemeID]
 	if scheme == nil {
 		return nil, errors.Errorf("Private key of issuer %s belongs to unknown scheme", id.String())
 	}
@@ -363,7 +363,8 @@ func (p *privateKeyRingMerge) Iterate(id IssuerIdentifier, f func(sk *gabikeys.P
 }
 
 func validatePrivateKey(issuerid IssuerIdentifier, sk *gabikeys.PrivateKey, conf *Configuration) error {
-	if _, ok := conf.Issuers[issuerid]; !ok {
+	snapshot := conf.Snapshot()
+	if _, ok := snapshot.Issuers[issuerid]; !ok {
 		return errors.Errorf("Private key %d of issuer %s belongs to an unknown issuer", sk.Counter, issuerid.String())
 	}
 	pk, err := conf.PublicKey(issuerid, sk.Counter)
@@ -378,7 +379,7 @@ func validatePrivateKey(issuerid IssuerIdentifier, sk *gabikeys.PrivateKey, conf
 	}
 	if sk.RevocationSupported() != pk.RevocationSupported() {
 		msg := fmt.Sprintf("revocation support of private key %d of issuer %s is not consistent with corresponding public key", sk.Counter, common.SanitizeForLog(issuerid.String()))
-		if conf.SchemeManagers[issuerid.SchemeManagerIdentifier()].Demo {
+		if snapshot.SchemeManagers[issuerid.SchemeManagerIdentifier()].Demo {
 			Logger.Warn(msg)
 		} else {
 			return errors.New(msg)
@@ -388,7 +389,7 @@ func validatePrivateKey(issuerid IssuerIdentifier, sk *gabikeys.PrivateKey, conf
 }
 
 func validatePrivateKeyRing(ring PrivateKeyRing, conf *Configuration) error {
-	for issuerid := range conf.Issuers {
+	for issuerid := range conf.Snapshot().Issuers {
 		err := ring.Iterate(issuerid, func(sk *gabikeys.PrivateKey) error {
 			return validatePrivateKey(issuerid, sk, conf)
 		})
