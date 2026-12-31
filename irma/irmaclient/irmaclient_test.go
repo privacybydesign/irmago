@@ -627,6 +627,35 @@ func TestAttributesConcurrency(t *testing.T) {
 	require.Len(t, client.attrs(id), 1)
 }
 
+// A session looks for the credentials that it can disclose while another session replaces one.
+func TestCandidatesWhileCredentialIsReplaced(t *testing.T) {
+	storage, client, _ := parseStorage(t)
+	defer storage.Close()
+	defer client.Close()
+	id := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
+	request := irma.NewDisclosureRequest(irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.studentID"))
+	request.ProtocolVersion = &irma.ProtocolVersion{Major: 2, Minor: 8}
+
+	var grp sync.WaitGroup
+	grp.Go(func() {
+		for range 50 {
+			cred, err := client.credential(id, 0)
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.NoError(t, client.addCredential(cred)) // removes the old one first
+		}
+	})
+	grp.Go(func() {
+		for range 50 {
+			_, _, err := client.Candidates(request)
+			assert.NoError(t, err)
+		}
+	})
+	grp.Wait()
+	require.Len(t, client.attrs(id), 1)
+}
+
 func TestCredentialsConcurrency(t *testing.T) {
 	storage, client, _ := parseStorage(t)
 	defer storage.Close()

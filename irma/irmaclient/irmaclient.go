@@ -84,6 +84,9 @@ type IrmaClient struct {
 	jobsPause chan struct{} // closing pauses background jobs; nil while paused
 	jobsDone  chan struct{} // closed when the last started job runner has stopped
 
+	// credMutex guards lookup and the revocation witnesses. Whoever adds or removes a credential
+	// holds it for the whole change, so a holder never sees lookup, the attributes and the cache
+	// out of step.
 	credMutex sync.Mutex
 	// attrMutex guards the attributes map: sessions change it while background jobs read it.
 	// Hold it only for the access to the map itself. A slice that is in the map is never
@@ -327,6 +330,9 @@ func (client *IrmaClient) CredentialInfoList() irma.CredentialInfoList {
 // addCredential adds the specified credential to the Client, saving its signature
 // immediately, and optionally cm.attributes as well.
 func (client *IrmaClient) addCredential(cred *credential) (err error) {
+	client.credMutex.Lock()
+	defer client.credMutex.Unlock()
+
 	id := irma.NewCredentialTypeIdentifier("")
 	if cred.CredentialType() != nil {
 		id = cred.CredentialType().Identifier()
@@ -398,6 +404,7 @@ func generateSecretKey() (*secretKey, error) {
 
 // Removal methods
 
+// remove is for callers that hold credMutex.
 func (client *IrmaClient) remove(id irma.CredentialTypeIdentifier, index int) error {
 	// Remove attributes
 	list := client.attrs(id)
@@ -446,6 +453,13 @@ func (client *IrmaClient) remove(id irma.CredentialTypeIdentifier, index int) er
 
 // RemoveCredential removes the specified credential if that is allowed.
 func (client *IrmaClient) RemoveCredential(id irma.CredentialTypeIdentifier, index int) error {
+	client.credMutex.Lock()
+	defer client.credMutex.Unlock()
+	return client.removeIfAllowed(id, index)
+}
+
+// removeIfAllowed is RemoveCredential for a caller that holds credMutex.
+func (client *IrmaClient) removeIfAllowed(id irma.CredentialTypeIdentifier, index int) error {
 	if client.Configuration.Snapshot().CredentialTypes[id].DisallowDelete {
 		return errors.Errorf("configuration does not allow removal of credential type %s", id.String())
 	}
@@ -454,11 +468,13 @@ func (client *IrmaClient) RemoveCredential(id irma.CredentialTypeIdentifier, ind
 
 // RemoveCredentialByHash removes the specified credential.
 func (client *IrmaClient) RemoveCredentialByHash(hash string) error {
+	client.credMutex.Lock() // from the lookup to the removal, so that the position stays right
+	defer client.credMutex.Unlock()
 	cred, index, err := client.credentialByHash(hash)
 	if err != nil {
 		return err
 	}
-	return client.RemoveCredential(cred.CredentialType().Identifier(), index)
+	return client.removeIfAllowed(cred.CredentialType().Identifier(), index)
 }
 
 // RemoveStorage removes all attributes, signatures, logs and userdata.
@@ -468,10 +484,12 @@ func (client *IrmaClient) RemoveStorage() error {
 	var err error
 
 	// Remove data from memory
+	client.credMutex.Lock()
 	client.setAllAttrs(make(map[irma.CredentialTypeIdentifier][]*irma.AttributeList))
 	client.keyshareServers = make(map[irma.SchemeManagerIdentifier]*keyshareServer)
 	client.credentialsCache = concmap.New[credLookup, *credential]()
 	client.lookup = make(map[string]*credLookup)
+	client.credMutex.Unlock()
 
 	if err = client.storage.DeleteAll(); err != nil {
 		return err
@@ -897,7 +915,9 @@ func (client *IrmaClient) ProofBuilders(choice *irma.DisclosureChoice, request i
 	var builders gabi.ProofBuilderList
 	var builder gabi.ProofBuilder
 	for _, grp := range todisclose {
+		client.credMutex.Lock() // a session or the app may be adding or removing a credential right now
 		cred, err := client.credentialByID(grp.cred)
+		client.credMutex.Unlock()
 		if err != nil {
 			return nil, nil, nil, err
 		}

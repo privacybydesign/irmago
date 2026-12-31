@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Data races that `go test -race` reports, in code that several goroutines use at the same time:
   - In `irmaclient`, sessions added and removed credentials while the periodic revocation job read the same map, which can end the program. A lock now guards the map.
   - In `irmaclient`, background jobs and revocation updates read the revocation witness of a credential while another update changed it.
+  - In `irmaclient`, a session looked up a credential by its hash while another session or the app added or removed a credential. The lookup could then crash with an index out of range. Adding and removing a credential now hold the lock that the lookups hold.
   - An `AttributeList` filled its cached strings, attribute map and hash without a lock. `AttributeList.Info` now returns a new `CredentialInfo` on each call, and `MetadataAttribute.PublicKey` no longer keeps the key.
   - `irma.NewHTTPTransport` wrote a logger that all transports shared, on every call.
   - `irma.SetLogger`, and each server that starts, wrote the logger again when it had not changed, while other goroutines were logging.
