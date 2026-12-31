@@ -17,6 +17,8 @@ type irmaSessionAdapter struct {
 func (a *irmaSessionAdapter) StatusUpdate(action irma.Action, status irma.ClientStatus) {}
 
 func (a *irmaSessionAdapter) ClientReturnURLSet(clientReturnURL string) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.ClientReturnUrl = clientReturnURL
 	// Don't dispatch yet if Status hasn't been populated. ClientReturnURLSet is
 	// the first irmaclient.Handler callback for sessions whose request carries
@@ -30,32 +32,44 @@ func (a *irmaSessionAdapter) ClientReturnURLSet(clientReturnURL string) {
 }
 
 func (a *irmaSessionAdapter) PairingRequired(pairingCode string) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_ShowPairingCode
 	a.session.State.PairingCode = pairingCode
 	a.session.dispatchState()
 }
 
 func (a *irmaSessionAdapter) Success(result string) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_Success
 	a.session.finish()
 }
 
 func (a *irmaSessionAdapter) Cancelled() {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_Dismissed
 	a.session.finish()
 }
 
 func (a *irmaSessionAdapter) Failure(err *irma.SessionError) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.error(err)
 }
 
 func (a *irmaSessionAdapter) KeyshareBlocked(manager irma.SchemeManagerIdentifier, duration int) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.PinBlockedTimeSeconds = &duration
 	a.session.State.Status = clientmodels.Status_RequestPin
 	a.session.dispatchState()
 }
 
 func (a *irmaSessionAdapter) KeyshareEnrollmentMissing(manager irma.SchemeManagerIdentifier) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.error(fmt.Errorf("keyshare enrollment is missing for scheme: '%s'", manager))
 }
 
@@ -66,6 +80,8 @@ func (a *irmaSessionAdapter) RequestIssuancePermission(
 	requestorInfo *irma.RequestorInfo,
 	callback irmaclient.PermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	s := a.session
 
 	// if the session type wasn't an issuance session before
@@ -125,6 +141,8 @@ func (a *irmaSessionAdapter) RequestVerificationPermission(
 	requestorInfo *irma.RequestorInfo,
 	callback irmaclient.PermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	s := a.session
 
 	s.State.Status = clientmodels.Status_RequestPermission
@@ -158,6 +176,8 @@ func (a *irmaSessionAdapter) RequestSignaturePermission(
 	requestorInfo *irma.RequestorInfo,
 	callback irmaclient.PermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	s := a.session
 
 	s.State.Status = clientmodels.Status_RequestPermission
@@ -187,6 +207,8 @@ func (a *irmaSessionAdapter) RequestSignaturePermission(
 }
 
 func (a *irmaSessionAdapter) RequestPin(remainingAttempts int, callback irmaclient.PinHandler) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	s := a.session
 	s.State.Status = clientmodels.Status_RequestPin
 	if remainingAttempts >= 0 {
