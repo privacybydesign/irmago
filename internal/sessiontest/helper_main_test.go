@@ -220,6 +220,6 @@ func expectedRequestorInfo(t *testing.T, conf *irma.Configuration) *irma.Request
 	if common.ForceHTTPS {
 		return irma.NewRequestorInfo("localhost")
 	}
-	require.Contains(t, conf.Requestors, "localhost")
-	return conf.Requestors["localhost"]
+	require.Contains(t, conf.Snapshot().Requestors, "localhost")
+	return conf.Snapshot().Requestors["localhost"]
 }

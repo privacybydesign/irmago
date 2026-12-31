@@ -383,7 +383,7 @@ func testDisclosureNewAttributeUpdateSchemeManager(t *testing.T, conf any, opts 
 	schemeid := irma.NewSchemeManagerIdentifier("irma-demo")
 	credid := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 	attrid := irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.newAttribute")
-	require.False(t, client.Configuration.CredentialTypes[credid].ContainsAttribute(attrid))
+	require.False(t, client.Configuration.Snapshot().CredentialTypes[credid].ContainsAttribute(attrid))
 
 	// Remove old studentCard credential from before support for optional attributes, and issue a new one
 	require.NoError(t, client.RemoveStorage())
@@ -392,14 +392,14 @@ func testDisclosureNewAttributeUpdateSchemeManager(t *testing.T, conf any, opts 
 
 	// Trigger downloading the updated irma_configuration using a disclosure request containing the
 	// new attribute, and inform the client
-	client.Configuration.SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
+	client.Configuration.Snapshot().SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	newAttrRequest := irma.NewDisclosureRequest(attrid)
 	downloaded, err := client.Configuration.Download(newAttrRequest)
 	require.NoError(t, err)
 	require.NoError(t, client.ConfigurationUpdated(downloaded))
 
 	// Our new attribute now exists in the configuration
-	require.True(t, client.Configuration.CredentialTypes[credid].ContainsAttribute(attrid))
+	require.True(t, client.Configuration.Snapshot().CredentialTypes[credid].ContainsAttribute(attrid))
 
 	// Disclose an old attribute (i.e. not newAttribute) to a server with an old configuration
 	// Since our client has a new configuration it hides the new attribute that is not yet in the
@@ -480,7 +480,7 @@ func testBlindIssuanceSession(t *testing.T, conf any, opts ...option) {
 	require.Truef(t, client.Configuration.ContainsCredentialType(credID), "CredentialType %s not found", credID)
 	require.Truef(t, client.Configuration.ContainsAttributeType(attrID1), "AttributeType %s not found", attrID1)
 	require.Truef(t, client.Configuration.ContainsAttributeType(attrID2), "AttributeType %s not found", attrID2)
-	require.True(t, client.Configuration.AttributeTypes[attrID2].RandomBlind, "AttributeType votingnumber is not of type random blind")
+	require.True(t, client.Configuration.Snapshot().AttributeTypes[attrID2].RandomBlind, "AttributeType votingnumber is not of type random blind")
 
 	// this request should give an error by the server that the random blind attribute should not be in the credentialrequest
 	request := irma.NewIssuanceRequest([]*irma.CredentialRequest{
@@ -530,7 +530,7 @@ func testBlindIssuanceSessionDifferentAmountOfRandomBlinds(t *testing.T, conf an
 	require.Truef(t, client.Configuration.ContainsCredentialType(credID), "CredentialType %s not found", credID)
 	require.Truef(t, client.Configuration.ContainsAttributeType(attrID1), "AttributeType %s not found", attrID1)
 	require.Truef(t, client.Configuration.ContainsAttributeType(attrID2), "AttributeType %s not found", attrID2)
-	require.True(t, client.Configuration.AttributeTypes[attrID2].RandomBlind, "AttributeType votingnumber is not of type random blind")
+	require.True(t, client.Configuration.Snapshot().AttributeTypes[attrID2].RandomBlind, "AttributeType votingnumber is not of type random blind")
 
 	request := irma.NewIssuanceRequest([]*irma.CredentialRequest{
 		{
@@ -620,11 +620,11 @@ func testSigningSession(t *testing.T, conf any, opts ...option) {
 	}
 
 	// Load the updated scheme in which an attribute was added to the studentCard credential type
-	scheme := client.Configuration.SchemeManagers[irma.NewSchemeManagerIdentifier("irma-demo")]
+	scheme := client.Configuration.Snapshot().SchemeManagers[irma.NewSchemeManagerIdentifier("irma-demo")]
 	scheme.URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	require.NoError(t, client.Configuration.UpdateScheme(scheme, nil))
 	require.NoError(t, client.Configuration.ParseFolder())
-	require.Contains(t, client.Configuration.AttributeTypes, irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.newAttribute"))
+	require.Contains(t, client.Configuration.Snapshot().AttributeTypes, irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.newAttribute"))
 
 	// Check that the just created credential is still valid after the new attribute has been added
 	_, status, err := serverResult.Signature.Verify(client.Configuration, nil)
@@ -829,14 +829,14 @@ func TestIssueNewAttributeUpdateSchemeManager(t *testing.T) {
 	schemeid := irma.NewSchemeManagerIdentifier("irma-demo")
 	credid := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 	attrid := irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.newAttribute")
-	require.False(t, client.Configuration.CredentialTypes[credid].ContainsAttribute(attrid))
+	require.False(t, client.Configuration.Snapshot().CredentialTypes[credid].ContainsAttribute(attrid))
 
-	client.Configuration.SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
+	client.Configuration.Snapshot().SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	issuanceRequest := getIssuanceRequest(true)
 	issuanceRequest.Credentials[0].Attributes["newAttribute"] = "foobar"
 	_, err := client.Configuration.Download(issuanceRequest)
 	require.NoError(t, err)
-	require.True(t, client.Configuration.CredentialTypes[credid].ContainsAttribute(attrid))
+	require.True(t, client.Configuration.Snapshot().CredentialTypes[credid].ContainsAttribute(attrid))
 }
 
 func TestIrmaServerPrivateKeysFolder(t *testing.T) {
@@ -860,7 +860,7 @@ func TestIrmaServerPrivateKeysFolder(t *testing.T) {
 	issuanceRequest := getIssuanceRequest(true)
 	delete(issuanceRequest.Credentials[0].Attributes, "level")
 
-	irmaConf.SchemeManagers[credid.IssuerIdentifier().SchemeManagerIdentifier()].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
+	irmaConf.Snapshot().SchemeManagers[credid.IssuerIdentifier().SchemeManagerIdentifier()].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	downloaded, err := irmaConf.Download(issuanceRequest)
 	require.NoError(t, err)
 	require.Equal(t, &irma.IrmaIdentifierSet{
@@ -888,8 +888,8 @@ func TestIssueOptionalAttributeUpdateSchemeManager(t *testing.T) {
 	schemeid := irma.NewSchemeManagerIdentifier("irma-demo")
 	credid := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 	attrid := irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.level")
-	require.False(t, client.Configuration.CredentialTypes[credid].AttributeType(attrid).IsOptional())
-	client.Configuration.SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
+	require.False(t, client.Configuration.Snapshot().CredentialTypes[credid].AttributeType(attrid).IsOptional())
+	client.Configuration.Snapshot().SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	issuanceRequest := getIssuanceRequest(true)
 	delete(issuanceRequest.Credentials[0].Attributes, "level")
 
@@ -917,7 +917,7 @@ func TestIssueOptionalAttributeUpdateSchemeManager(t *testing.T) {
 	irmaServer = StartIrmaServer(t, conf)
 	_, err = client.Configuration.Download(issuanceRequest)
 	require.NoError(t, err)
-	require.True(t, client.Configuration.CredentialTypes[credid].AttributeType(attrid).IsOptional())
+	require.True(t, client.Configuration.Snapshot().CredentialTypes[credid].AttributeType(attrid).IsOptional())
 	_, _, _, err = irmaServer.irma.StartSession(issuanceRequest, nil, "")
 	require.NoError(t, err)
 	irmaServer.Stop()
@@ -930,15 +930,15 @@ func TestIssueNewCredTypeUpdateSchemeManager(t *testing.T) {
 	schemeid := irma.NewSchemeManagerIdentifier("irma-demo")
 	credid := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 
-	delete(client.Configuration.CredentialTypes, credid)
-	require.NotContains(t, client.Configuration.CredentialTypes, credid)
+	client.Configuration.Update(func() { delete(client.Configuration.CredentialTypes, credid) })
+	require.NotContains(t, client.Configuration.Snapshot().CredentialTypes, credid)
 
-	client.Configuration.SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
+	client.Configuration.Snapshot().SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	request := getIssuanceRequest(true)
 	_, err := client.Configuration.Download(request)
 	require.NoError(t, err)
 
-	require.Contains(t, client.Configuration.CredentialTypes, credid)
+	require.Contains(t, client.Configuration.Snapshot().CredentialTypes, credid)
 }
 
 func TestDisclosureNewCredTypeUpdateSchemeManager(t *testing.T) {
@@ -949,14 +949,14 @@ func TestDisclosureNewCredTypeUpdateSchemeManager(t *testing.T) {
 	credid := irma.NewCredentialTypeIdentifier("irma-demo.RU.studentCard")
 	attrid := irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.level")
 
-	delete(client.Configuration.CredentialTypes, credid)
-	require.NotContains(t, client.Configuration.CredentialTypes, credid)
+	client.Configuration.Update(func() { delete(client.Configuration.CredentialTypes, credid) })
+	require.NotContains(t, client.Configuration.Snapshot().CredentialTypes, credid)
 
-	client.Configuration.SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
+	client.Configuration.Snapshot().SchemeManagers[schemeid].URL = schemeServerURL + "/irma_configuration_updated/irma-demo"
 	request := irma.NewDisclosureRequest(attrid)
 	_, err := client.Configuration.Download(request)
 	require.NoError(t, err)
-	require.Contains(t, client.Configuration.CredentialTypes, credid)
+	require.Contains(t, client.Configuration.Snapshot().CredentialTypes, credid)
 }
 
 func TestDisclosureNonexistingCredTypeUpdateSchemeManager(t *testing.T) {

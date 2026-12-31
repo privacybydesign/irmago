@@ -446,7 +446,7 @@ func (client *IrmaClient) remove(id irma.CredentialTypeIdentifier, index int) er
 
 // RemoveCredential removes the specified credential if that is allowed.
 func (client *IrmaClient) RemoveCredential(id irma.CredentialTypeIdentifier, index int) error {
-	if client.Configuration.CredentialTypes[id].DisallowDelete {
+	if client.Configuration.Snapshot().CredentialTypes[id].DisallowDelete {
 		return errors.Errorf("configuration does not allow removal of credential type %s", id.String())
 	}
 	return client.remove(id, index)
@@ -643,7 +643,7 @@ func (client *IrmaClient) addCredSuggestion(
 	request irma.SessionRequest, credTypeID irma.CredentialTypeIdentifier,
 	haveCandidates bool,
 ) bool {
-	credType := client.Configuration.CredentialTypes[credTypeID]
+	credType := client.Configuration.Snapshot().CredentialTypes[credTypeID]
 	if client.Configuration.CredentialTypeDeprecated(credTypeID) {
 		return false
 	}
@@ -872,7 +872,7 @@ func (client *IrmaClient) groupCredentials(choice *irma.DisclosureChoice) (
 				continue // In this case we only disclose the metadata attribute, which is already handled above
 			}
 
-			attrIndex, err := client.Configuration.CredentialTypes[identifier.CredentialTypeIdentifier()].IndexOf(identifier)
+			attrIndex, err := client.Configuration.Snapshot().CredentialTypes[identifier.CredentialTypeIdentifier()].IndexOf(identifier)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -975,11 +975,12 @@ func (client *IrmaClient) IssuanceProofBuilders(
 		}
 	}
 
+	snapshot := client.Configuration.Snapshot()
 	for _, futurecred := range request.Credentials {
 		var pk *gabikeys.PublicKey
 		keyID := futurecred.PublicKeyIdentifier()
 		schemeID := keyID.Issuer.SchemeManagerIdentifier()
-		distributed := client.Configuration.SchemeManagers[schemeID].Distributed()
+		distributed := snapshot.SchemeManagers[schemeID].Distributed()
 		var keyshareP *big.Int
 		var present bool
 		if distributed {
@@ -993,7 +994,7 @@ func (client *IrmaClient) IssuanceProofBuilders(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		credtype := client.Configuration.CredentialTypes[futurecred.CredentialTypeID]
+		credtype := snapshot.CredentialTypes[futurecred.CredentialTypeID]
 		credBuilder, err := gabi.NewCredentialBuilder(pk, request.GetContext(),
 			client.secretkey.Key, issuerProofNonce, keyshareP, credtype.RandomBlindAttributeIndices())
 		if err != nil {
@@ -1114,7 +1115,7 @@ func (client *IrmaClient) ConstructCredentials(msg []*gabi.IssueSignatureMessage
 
 func (client *IrmaClient) genSchemeManagersList(enrolled bool) []irma.SchemeManagerIdentifier {
 	list := []irma.SchemeManagerIdentifier{}
-	for name, manager := range client.Configuration.SchemeManagers {
+	for name, manager := range client.Configuration.Snapshot().SchemeManagers {
 		if _, contains := client.keyshareServers[name]; manager.Distributed() && contains == enrolled {
 			list = append(list, manager.Identifier())
 		}
@@ -1141,7 +1142,7 @@ func (client *IrmaClient) KeyshareEnroll(manager irma.SchemeManagerIdentifier, e
 }
 
 func (client *IrmaClient) keyshareEnrollWorker(managerID irma.SchemeManagerIdentifier, email *string, pin string, lang string) error {
-	manager, ok := client.Configuration.SchemeManagers[managerID]
+	manager, ok := client.Configuration.Snapshot().SchemeManagers[managerID]
 	if !ok {
 		return errors.New("Unknown scheme manager")
 	}
@@ -1248,7 +1249,7 @@ func (client *IrmaClient) KeyshareVerifyPin(
 	pin string,
 	schemeid irma.SchemeManagerIdentifier,
 ) (success bool, triesRemaing int, blockedSecs int, err error) {
-	scheme := client.Configuration.SchemeManagers[schemeid]
+	scheme := client.Configuration.Snapshot().SchemeManagers[schemeid]
 	if scheme == nil || !scheme.Distributed() {
 		return false, 0, 0, &irma.SessionError{
 			Err:       errors.Errorf("Can't verify pin of scheme %s", schemeid.String()),
@@ -1272,7 +1273,7 @@ var ErrKeysharePinRequired = errors.New("keyshare server requires PIN verificati
 // KeyshareLinkedEmails returns the email addresses linked to the user's keyshare server account,
 // or ErrKeysharePinRequired without a valid token from KeyshareVerifyPin.
 func (client *IrmaClient) KeyshareLinkedEmails(schemeID irma.SchemeManagerIdentifier) ([]irma.KeyshareLinkedEmail, error) {
-	scheme := client.Configuration.SchemeManagers[schemeID]
+	scheme := client.Configuration.Snapshot().SchemeManagers[schemeID]
 	kss := client.keyshareServers[schemeID]
 	if scheme == nil || kss == nil {
 		return nil, errors.Errorf("not enrolled to keyshare server of scheme %s", schemeID)
@@ -1366,7 +1367,7 @@ func (client *IrmaClient) keyshareChangePinWorker(managerID irma.SchemeManagerId
 		return errors.New("Unknown keyshare server")
 	}
 
-	transport := irma.NewHTTPTransport(client.Configuration.SchemeManagers[managerID].KeyshareServer, !client.Preferences.DeveloperMode)
+	transport := irma.NewHTTPTransport(client.Configuration.Snapshot().SchemeManagers[managerID].KeyshareServer, !client.Preferences.DeveloperMode)
 
 	claims := irma.KeyshareChangePinClaims{
 		Username: kss.Username,
@@ -1439,7 +1440,7 @@ func (client *IrmaClient) stripStorage(schemeIDs []irma.SchemeManagerIdentifier,
 	}()
 
 	remainingSchemes := make(map[irma.SchemeManagerIdentifier]struct{})
-	for schemeID := range client.Configuration.SchemeManagers {
+	for schemeID := range client.Configuration.Snapshot().SchemeManagers {
 		remainingSchemes[schemeID] = struct{}{}
 	}
 	for _, schemeID := range schemeIDs {
@@ -1500,7 +1501,7 @@ func (client *IrmaClient) stripStorage(schemeIDs []irma.SchemeManagerIdentifier,
 
 func (client *IrmaClient) ensureKeyshareAttributeValid(pin string, kss *keyshareServer, transport *irma.HTTPTransport) {
 	// The user has no way to deal with the errors that may occur here, so we just report them and return.
-	manager := client.Configuration.SchemeManagers[kss.SchemeManagerIdentifier]
+	manager := client.Configuration.Snapshot().SchemeManagers[kss.SchemeManagerIdentifier]
 	attrs := client.Attributes(irma.NewAttributeTypeIdentifier(manager.KeyshareAttribute).CredentialTypeIdentifier(), 0)
 	if attrs == nil {
 		client.reportError(errors.New("keyshare attribute not present"))
@@ -1565,7 +1566,7 @@ func (client *IrmaClient) ConfigurationUpdated(downloaded *irma.IrmaIdentifierSe
 		list := client.attrs(id)
 		for i := range list {
 			attrs := list[i].Ints
-			diff := len(client.Configuration.CredentialTypes[id].AttributeTypes) - (len(attrs) - 1)
+			diff := len(client.Configuration.Snapshot().CredentialTypes[id].AttributeTypes) - (len(attrs) - 1)
 			if diff <= 0 {
 				continue
 			}
@@ -1591,7 +1592,7 @@ func (client *IrmaClient) ConfigurationUpdated(downloaded *irma.IrmaIdentifierSe
 
 // RemoveScheme removes the given scheme manager and all credentials and log entries related to it.
 func (client *IrmaClient) RemoveScheme(schemeID irma.SchemeManagerIdentifier) error {
-	scheme, ok := client.Configuration.SchemeManagers[schemeID]
+	scheme, ok := client.Configuration.Snapshot().SchemeManagers[schemeID]
 	if !ok {
 		return errors.New("unknown scheme manager")
 	}
@@ -1617,7 +1618,7 @@ func (client *IrmaClient) RemoveScheme(schemeID irma.SchemeManagerIdentifier) er
 
 // RemoveRequestorScheme removes the given requestor scheme and all requestors and issue wizards related to it.
 func (client *IrmaClient) RemoveRequestorScheme(schemeID irma.RequestorSchemeIdentifier) error {
-	scheme, ok := client.Configuration.RequestorSchemes[schemeID]
+	scheme, ok := client.Configuration.Snapshot().RequestorSchemes[schemeID]
 	if !ok {
 		return errors.New("unknown requestor scheme")
 	}

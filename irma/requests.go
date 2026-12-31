@@ -368,7 +368,7 @@ func (b *BaseRequest) RevocationSupported() bool {
 
 func (b *BaseRequest) Validate(conf *Configuration) error {
 	for credid := range b.Revocation {
-		credtyp, ok := conf.CredentialTypes[credid]
+		credtyp, ok := conf.Snapshot().CredentialTypes[credid]
 		if !ok {
 			return errors.Errorf("cannot requet nonrevocation proof for %s: unknown credential type", credid)
 		}
@@ -508,7 +508,7 @@ func (cdc AttributeConDisCon) Validate(conf *Configuration) error {
 			var nonsingleton *CredentialTypeIdentifier
 			for _, attr := range con {
 				typ := attr.Type.CredentialTypeIdentifier()
-				if !conf.CredentialTypes[typ].IsSingleton {
+				if !conf.Snapshot().CredentialTypes[typ].IsSingleton {
 					if nonsingleton != nil && *nonsingleton != typ {
 						return errors.New("Multiple non-singletons within one inner conjunction are not allowed")
 					} else {
@@ -670,7 +670,7 @@ func (cr *CredentialRequest) Info(conf *Configuration, metadataVersion byte, iss
 // the credential type is known, all required attributes are present and no unknown attributes
 // are given.
 func (cr *CredentialRequest) Validate(conf *Configuration) error {
-	credtype := conf.CredentialTypes[cr.CredentialTypeID]
+	credtype := conf.Snapshot().CredentialTypes[cr.CredentialTypeID]
 	if credtype == nil {
 		return &SessionError{ErrorType: ErrorUnknownIdentifier, Err: errors.New("Credential request of unknown credential type")}
 	}
@@ -736,7 +736,7 @@ func (cr *CredentialRequest) AttributeList(
 		return nil, err
 	}
 
-	credtype := conf.CredentialTypes[cr.CredentialTypeID]
+	credtype := conf.Snapshot().CredentialTypes[cr.CredentialTypeID]
 	if !credtype.RevocationSupported() && revocationAttr != nil {
 		return nil, errors.Errorf("cannot specify revocationAttr: credtype %s does not support revocation", cr.CredentialTypeID.String())
 	}

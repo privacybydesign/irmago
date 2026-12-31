@@ -234,7 +234,7 @@ func TestMultipleKeyshareServers(t *testing.T) {
 
 	err = client.RemoveScheme(test2SchemeID)
 	require.NoError(t, err)
-	require.NotContains(t, client.Configuration.SchemeManagers, test2SchemeID)
+	require.NotContains(t, client.Configuration.Snapshot().SchemeManagers, test2SchemeID)
 
 	// Check whether all credentials and log entries being related to test2 are removed.
 	logs, err = client.LoadNewestLogs(20)

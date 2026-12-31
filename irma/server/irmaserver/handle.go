@@ -159,6 +159,7 @@ func (session *sessionData) handlePostDisclosure(disclosure *irma.Disclosure, co
 func (session *sessionData) handlePostCommitments(commitments *irma.IssueCommitmentMessage, conf *server.Configuration) (*irma.ServerSessionResponse, *irma.RemoteError) {
 	session.markAlive(conf)
 	request := session.Rrequest.SessionRequest().(*irma.IssuanceRequest)
+	snapshot := conf.IrmaConfiguration.Snapshot()
 
 	discloseCount := len(commitments.Proofs) - len(request.Credentials)
 	if discloseCount < 0 {
@@ -181,7 +182,7 @@ func (session *sessionData) handlePostCommitments(commitments *irma.IssueCommitm
 	for i, proof := range commitments.Proofs {
 		pubkey := pubkeys[i]
 		schemeid := irma.NewIssuerIdentifier(pubkey.Issuer).SchemeManagerIdentifier()
-		if conf.IrmaConfiguration.SchemeManagers[schemeid].Distributed() {
+		if snapshot.SchemeManagers[schemeid].Distributed() {
 			proofP, err := session.getProofP(commitments, schemeid, conf)
 			if err != nil {
 				return nil, session.fail(server.ErrorKeyshareProofMissing, err.Error(), conf)
@@ -225,7 +226,7 @@ func (session *sessionData) handlePostCommitments(commitments *irma.IssueCommitm
 		if err != nil {
 			return nil, session.fail(server.ErrorIssuanceFailed, err.Error(), conf)
 		}
-		rb := conf.IrmaConfiguration.CredentialTypes[cred.CredentialTypeID].RandomBlindAttributeIndices()
+		rb := snapshot.CredentialTypes[cred.CredentialTypeID].RandomBlindAttributeIndices()
 		sig, err := issuer.IssueSignature(proof.U, attrs, witness, commitments.Nonce2, rb)
 		if err != nil {
 			return nil, session.fail(server.ErrorIssuanceFailed, err.Error(), conf)

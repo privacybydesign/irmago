@@ -47,7 +47,7 @@ func (h *Handler) CanHandleCredentialQuery(query dcql.CredentialQuery) bool {
 			continue
 		}
 		credTypeId := irma.NewCredentialTypeIdentifier(vct)
-		if _, ok := h.config.CredentialTypes[credTypeId]; ok {
+		if _, ok := h.config.Snapshot().CredentialTypes[credTypeId]; ok {
 			return true
 		}
 	}
@@ -260,13 +260,14 @@ func (h *Handler) buildSelectableInstance(candidate sdJwtVcCredCandidate, query 
 	metadata := candidate.entry.Metadata
 	credTypeId := irma.NewCredentialTypeIdentifier(metadata.CredentialType)
 
-	credType, ok := h.config.CredentialTypes[credTypeId]
+	snapshot := h.config.Snapshot()
+	credType, ok := snapshot.CredentialTypes[credTypeId]
 	if !ok {
 		return nil, fmt.Errorf("credential type %s not found in configuration", credTypeId.String())
 	}
 
 	issuerId := credType.IssuerIdentifier()
-	issuer, ok := h.config.Issuers[issuerId]
+	issuer, ok := snapshot.Issuers[issuerId]
 	if !ok {
 		return nil, fmt.Errorf("issuer %s not found in configuration", issuerId.String())
 	}
@@ -408,13 +409,14 @@ func sortAttributesBySchema(attrs []clientmodels.Attribute, credType *irma.Crede
 // buildCredentialDescriptor creates a CredentialDescriptor for an obtainable credential type,
 // with only the requested attributes from the query.
 func (h *Handler) buildCredentialDescriptor(credTypeId irma.CredentialTypeIdentifier, query dcql.CredentialQuery) (*clientmodels.CredentialDescriptor, error) {
-	credType, ok := h.config.CredentialTypes[credTypeId]
+	snapshot := h.config.Snapshot()
+	credType, ok := snapshot.CredentialTypes[credTypeId]
 	if !ok {
 		return nil, fmt.Errorf("credential type %s not found in configuration", credTypeId.String())
 	}
 
 	issuerId := credType.IssuerIdentifier()
-	issuer, ok := h.config.Issuers[issuerId]
+	issuer, ok := snapshot.Issuers[issuerId]
 	if !ok {
 		return nil, fmt.Errorf("issuer %s not found in configuration", issuerId.String())
 	}
@@ -497,6 +499,7 @@ func (h *Handler) buildCredentialDescriptor(credTypeId irma.CredentialTypeIdenti
 func (h *Handler) buildLogCredential(metadata irmaclient.SdJwtVcBatchMetadata, disclosedClaimPaths [][]any) clientmodels.LogCredential {
 	credTypeId := irma.NewCredentialTypeIdentifier(metadata.CredentialType)
 	locale := h.currentLocale.Get()
+	snapshot := h.config.Snapshot()
 
 	logCred := clientmodels.LogCredential{
 		CredentialId: metadata.CredentialType,
@@ -513,11 +516,11 @@ func (h *Handler) buildLogCredential(metadata irmaclient.SdJwtVcBatchMetadata, d
 	}
 
 	// Enrich with display metadata if available
-	if credType, ok := h.config.CredentialTypes[credTypeId]; ok {
+	if credType, ok := snapshot.CredentialTypes[credTypeId]; ok {
 		logCred.Name = clientmodels.Resolve(clientmodels.TranslatedString(credType.Name), locale)
 		logCred.Image = clientmodels.ImageFromFile(credType.Logo(h.config))
 
-		if issuer, ok := h.config.Issuers[credType.IssuerIdentifier()]; ok {
+		if issuer, ok := snapshot.Issuers[credType.IssuerIdentifier()]; ok {
 			logCred.Issuer = issuer.ToTrustedParty(h.config, locale)
 		}
 
@@ -537,7 +540,7 @@ func (h *Handler) buildLogCredential(metadata irmaclient.SdJwtVcBatchMetadata, d
 		// Look up display name and value from schema.
 		// IRMA attributes are flat, so ClaimPathKey([]any{at.ID}) matches the path key.
 		var matchedAtType *irma.AttributeType
-		if credType, ok := h.config.CredentialTypes[credTypeId]; ok {
+		if credType, ok := snapshot.CredentialTypes[credTypeId]; ok {
 			for _, at := range credType.AttributeTypes {
 				if clientmodels.ClaimPathKey([]any{at.ID}) == pathKey {
 					displayName, description := at.ResolveTexts(locale)

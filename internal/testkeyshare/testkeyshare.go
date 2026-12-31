@@ -62,7 +62,7 @@ func KeyshareServerHandlerWithDB(t *testing.T, l *logrus.Logger, schemeID irma.S
 	require.NoError(t, err)
 	err = conf.ParseFolder()
 	require.NoError(t, err)
-	parsedURL, err := url.Parse(conf.SchemeManagers[schemeID].KeyshareServer)
+	parsedURL, err := url.Parse(conf.Snapshot().SchemeManagers[schemeID].KeyshareServer)
 	require.NoError(t, err)
 
 	keyshareAttr := irma.NewAttributeTypeIdentifier(fmt.Sprintf("%s.test.mijnirma.email", schemeID))

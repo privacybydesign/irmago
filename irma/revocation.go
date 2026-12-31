@@ -494,7 +494,7 @@ func (rs *RevocationStorage) updateAccumulatorTimes() error {
 // and stores this for caching purposes. This is useful to prevent that you have to contact
 // the revocation authority at the exact moment you want to disclose a revocation proof.
 func (rs *RevocationStorage) SyncDB(id CredentialTypeIdentifier) error {
-	ct := rs.conf.CredentialTypes[id]
+	ct := rs.conf.Snapshot().CredentialTypes[id]
 	if ct == nil {
 		return ErrorUnknownCredentialType
 	}
@@ -531,7 +531,7 @@ func (rs *RevocationStorage) SyncIfOld(id CredentialTypeIdentifier, maxage uint6
 // SaveIssuanceRecord either stores the issuance record locally, if we are the revocation server of
 // the crecential type, or it signs and sends it to the remote revocation server.
 func (rs *RevocationStorage) SaveIssuanceRecord(id CredentialTypeIdentifier, rec *IssuanceRecord, sk *gabikeys.PrivateKey) error {
-	credtype := rs.conf.CredentialTypes[id]
+	credtype := rs.conf.Snapshot().CredentialTypes[id]
 	if credtype == nil {
 		return ErrorUnknownCredentialType
 	}
@@ -609,7 +609,7 @@ func updateURL(id CredentialTypeIdentifier, conf *Configuration, rs RevocationSe
 	if settings != nil && settings.RevocationServerURL != "" {
 		return []string{settings.RevocationServerURL}, nil
 	} else {
-		credtype := conf.CredentialTypes[id]
+		credtype := conf.Snapshot().CredentialTypes[id]
 		if credtype == nil {
 			return nil, ErrorUnknownCredentialType
 		}
@@ -723,7 +723,7 @@ func (rs *RevocationStorage) SetRevocationUpdates(b *BaseRequest) error {
 	}
 	var err error
 	for credid, params := range b.Revocation {
-		ct := rs.conf.CredentialTypes[credid]
+		ct := rs.conf.Snapshot().CredentialTypes[credid]
 		if ct == nil {
 			return ErrorUnknownCredentialType
 		}
@@ -779,7 +779,7 @@ func (client RevocationClient) PostIssuanceRecord(id CredentialTypeIdentifier, s
 
 func (client RevocationClient) FetchUpdateFrom(id CredentialTypeIdentifier, pkcounter uint, from uint64) (*revocation.Update, error) {
 	// First fetch accumulator + latest few events
-	ct := client.Conf.CredentialTypes[id]
+	ct := client.Conf.Snapshot().CredentialTypes[id]
 	if ct == nil {
 		return nil, ErrorUnknownCredentialType
 	}
@@ -811,7 +811,7 @@ func (client RevocationClient) FetchUpdateFrom(id CredentialTypeIdentifier, pkco
 		go func(i [2]uint64) {
 			events := &revocation.EventList{ComputeProduct: true}
 			if e := client.getMultiple(
-				client.Conf.CredentialTypes[id].RevocationServers,
+				ct.RevocationServers,
 				fmt.Sprintf("/revocation/%s/events/%d/%d/%d", id, pkcounter, i[0], i[1]),
 				events,
 			); e != nil {
@@ -967,7 +967,7 @@ func (rs RevocationSettings) All() RevocationSettings {
 }
 
 func (rs RevocationSettings) fixCase(conf *Configuration) {
-	for id := range conf.CredentialTypes {
+	for id := range conf.Snapshot().CredentialTypes {
 		idlc := NewCredentialTypeIdentifier(strings.ToLower(id.String()))
 		if settings := rs[idlc]; settings != nil {
 			delete(rs, idlc)

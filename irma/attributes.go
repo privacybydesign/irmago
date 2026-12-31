@@ -122,7 +122,7 @@ func (al *AttributeList) Map() map[AttributeTypeIdentifier]TranslatedString {
 	if al.attrMap == nil {
 		al.attrMap = make(map[AttributeTypeIdentifier]TranslatedString)
 		ctid := al.CredentialType().Identifier()
-		attrTypes := al.Conf.CredentialTypes[ctid].AttributeTypes
+		attrTypes := al.Conf.Snapshot().CredentialTypes[ctid].AttributeTypes
 		for i, val := range strs {
 			if attrTypes[i].RevocationAttribute {
 				continue
