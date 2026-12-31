@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/privacybydesign/irmago/irma"
 	"github.com/privacybydesign/irmago/irma/server/keyshare"
 )
 
@@ -17,6 +18,9 @@ type MemoryDB struct {
 	sync.Mutex
 	users       map[string]UserSecrets
 	pinCounters map[string]int
+
+	// LinkedEmails per username, to be filled by tests: hold the lock if the server already runs
+	LinkedEmails map[string][]irma.KeyshareLinkedEmail
 }
 
 func NewMemoryDB() *MemoryDB {
@@ -101,6 +105,13 @@ func (db *MemoryDB) addLog(_ context.Context, _ *User, _ eventType, _ any) error
 func (db *MemoryDB) addEmailVerification(_ context.Context, _ *User, _, _ string, _ int) error {
 	// We don't need to do anything here, as this information cannot be extracted locally
 	return nil
+}
+
+func (db *MemoryDB) linkedEmails(_ context.Context, user *User) ([]irma.KeyshareLinkedEmail, error) {
+	db.Lock()
+	defer db.Unlock()
+
+	return append([]irma.KeyshareLinkedEmail{}, db.LinkedEmails[user.Username]...), nil
 }
 
 // DumpUsers returns a copy of all users in the database.

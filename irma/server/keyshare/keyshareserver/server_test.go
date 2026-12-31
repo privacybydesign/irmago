@@ -553,6 +553,10 @@ func (db *testDB) addEmailVerification(ctx context.Context, user *User, email, t
 	return db.db.addEmailVerification(ctx, user, email, token, validity)
 }
 
+func (db *testDB) linkedEmails(ctx context.Context, user *User) ([]irma.KeyshareLinkedEmail, error) {
+	return db.db.linkedEmails(ctx, user)
+}
+
 func createDB(t *testing.T) DB {
 	db := NewMemoryDB()
 	err := db.AddUser(context.Background(), &User{

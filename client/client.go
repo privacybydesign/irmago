@@ -572,6 +572,11 @@ func (client *Client) KeyshareVerifyPin(
 	return
 }
 
+// KeyshareLinkedEmails calls irmaclient.IrmaClient.KeyshareLinkedEmails.
+func (client *Client) KeyshareLinkedEmails(schemeid irma.SchemeManagerIdentifier) ([]irma.KeyshareLinkedEmail, error) {
+	return client.irmaClient.KeyshareLinkedEmails(schemeid)
+}
+
 // KeyshareEnroll enrolls at the keyshare server. With a wallet provider, a
 // successful enrollment then activates the wallet unit with the same PIN, in
 // the background; the app hears of it through WalletUnitActivated or

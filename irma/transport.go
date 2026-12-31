@@ -319,7 +319,10 @@ func (transport *HTTPTransport) jsonRequest(url string, method string, result an
 		return &SessionError{ErrorType: ErrorApi, RemoteStatus: res.StatusCode, RemoteError: apierr}
 	}
 
-	transport.log("response", body, transport.Binary)
+	// As server.LogMiddleware: such a response may contain personal data or a token
+	if !strings.Contains(res.Header.Get("Cache-Control"), "no-store") {
+		transport.log("response", body, transport.Binary)
+	}
 	if result == nil { // caller doesn't care about server response
 		return nil
 	}
