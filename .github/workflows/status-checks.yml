@@ -28,6 +28,10 @@ jobs:
       # go.mod says go 1.27; the default golangci-lint (v2.12.2) can't read it.
       golangci-lint-version: v2.15.0
       apt-packages: libsqlcipher-dev # eudi/storage/db/sqlcipher (cgo)
+      # The default is 30. The test job needs more: internal/sessiontest alone may
+      # take 25 minutes (the -timeout in docker-compose.yml), and the containers
+      # and the other packages take about 8.
+      timeout-minutes: 40
       # The unit tests need the services in docker-compose.yml (Postgres, MySQL,
       # SQL Server, MailHog, the Veramo/EUDI verifiers, ...), so they run in the
       # compose "test" service, as before.

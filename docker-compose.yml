@@ -111,15 +111,16 @@ services:
     # The tests assume postgres and mailhog can be accessed on localhost. Therefore, we use host networking.
     network_mode: host
     working_dir: /irmago
-    # -timeout 18m, because go test defaults to 10 and internal/sessiontest now
-    # needs more than that: it drives every container in this file serially. The
-    # CI job allows timeout-minutes: 20, so the 10-minute default was silently the
-    # real budget and the job died at 10 without ever using the 20 it was written
-    # for. 18 leaves room for container start-up inside the job's 20.
+    # -timeout 25m, because go test defaults to 10 and internal/sessiontest needs
+    # more than that: it drives every container in this file serially. On a CI
+    # runner it takes 14 to more than 18 minutes, depending on how fast the runner
+    # is, so a limit of 18 failed on the slower ones. The CI job gets
+    # timeout-minutes: 40 in status-checks.yml: the containers and the other
+    # packages take about 8 minutes on top of this.
     #
     # A later -timeout wins, so `docker compose run test -timeout 60m ./...` still
     # works for a slower machine or a longer run.
-    entrypoint: ["sh", "-c", "cp /irmago/testdata/configurations/certs/localhost.crt /usr/local/share/ca-certificates/ && update-ca-certificates && exec go test -p 1 -timeout 18m \"$@\"", "--"]
+    entrypoint: ["sh", "-c", "cp /irmago/testdata/configurations/certs/localhost.crt /usr/local/share/ca-certificates/ && update-ca-certificates && exec go test -p 1 -timeout 25m \"$@\"", "--"]
     command: ./...
 
   # Service to run the 'irma' command line tool
