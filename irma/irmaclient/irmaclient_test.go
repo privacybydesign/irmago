@@ -9,7 +9,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/privacybydesign/gabi"
 	"github.com/privacybydesign/gabi/gabikeys"
+	"github.com/privacybydesign/gabi/revocation"
 	"github.com/privacybydesign/gabi/signed"
 	"github.com/privacybydesign/irmago/client/clientsettings"
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc"
@@ -731,4 +733,17 @@ func (i *TestClientHandler) ReportError(err error) {
 	default:
 		i.t.Fatal(err)
 	}
+}
+
+func TestCopySignedAccumulators(t *testing.T) {
+	shared := &revocation.SignedAccumulator{PKCounter: 1}
+	proofs := gabi.ProofList{
+		&gabi.ProofD{NonRevocationProof: &revocation.Proof{SignedAccumulator: shared}},
+		&gabi.ProofD{},
+	}
+	(&IrmaClient{}).copySignedAccumulators(proofs)
+
+	// gabi's Witness.Update does this when the accumulator is signed again without new revocations
+	*shared = revocation.SignedAccumulator{PKCounter: 2}
+	require.Equal(t, uint(1), proofs[0].(*gabi.ProofD).NonRevocationProof.SignedAccumulator.PKCounter)
 }

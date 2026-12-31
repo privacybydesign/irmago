@@ -462,6 +462,7 @@ func (ks *keyshareSession) Finish(challenge *big.Int, responses map[irma.SchemeM
 			ks.sessionHandler.KeyshareError(&ks.keyshareServer.SchemeManagerIdentifier, err)
 			return
 		}
+		ks.client.copySignedAccumulators(list)
 
 		if ks.protocolVersion.Below(2, 9) {
 			ks.removeKeysharePsFromProofUs(list)
@@ -503,6 +504,7 @@ func (ks *keyshareSession) finishDisclosureOrSigning(challenge *big.Int, respons
 		ks.sessionHandler.KeyshareError(nil, err)
 		return
 	}
+	ks.client.copySignedAccumulators(list)
 	ks.sessionHandler.KeyshareDone(list)
 }
 

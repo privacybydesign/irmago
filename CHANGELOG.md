@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /api/v2/users/emails` in the keyshare server returns the email addresses linked to the user's own account, and whether each is scheduled for deletion. It requires the token the app gets when the user enters their PIN. `KeyshareLinkedEmails` in the client retrieves them, so the app can show them without a MyYivi login. The response is sent with `Cache-Control: no-store`, and neither the servers nor the client log a response with that header. The same now holds for the response of `GET /user` in `myirmaserver`, which holds the same addresses, and for those of `/users/verify/pin`, `/users/verify/pin_challengeresponse` and `/users/register_publickey`, which hold the token. Requests that contain an email address are still in the trace log. The keyshare server now reads the `irma.emails` table: when it has a database role of its own, grant that `SELECT` on this table.
 
 ### Fixed
-- A data race in `irmaclient`: making a disclosure proof for a request that asks for a proof of non-revocation read the revocation witness of the credential while a revocation update could change it. `ProofBuilders` now holds the lock that the update holds.
+- A data race in `irmaclient` between a proof of non-revocation and a revocation update of the same credential. Making the proof read the revocation witness while the update could change it, and the finished proof shared the signed accumulator of the witness, into which a later update writes a newer signature. `ProofBuilders` now holds the lock that the update holds, and each proof gets its own copy of the signed accumulator.
 
 ## [1.7.2] - 2026-12-14
 ### Added
