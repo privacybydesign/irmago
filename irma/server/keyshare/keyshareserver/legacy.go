@@ -17,6 +17,9 @@ import (
 
 // /users/register_publickey
 func (s *Server) handleRegisterPublicKey(w http.ResponseWriter, r *http.Request) {
+	// Keeps the token out of our log, as in handleVerify
+	w.Header().Set("Cache-Control", "no-store")
+
 	var msg irma.KeyshareKeyRegistration
 	if err := server.ParseBody(r, &msg); err != nil {
 		server.WriteError(w, server.ErrorInvalidRequest, err.Error())

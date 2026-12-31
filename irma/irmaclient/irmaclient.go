@@ -1266,6 +1266,37 @@ func (client *IrmaClient) KeyshareVerifyPin(
 	return success, tries, blocked, err
 }
 
+// ErrKeysharePinRequired means that KeyshareVerifyPin must be called first. Retry only once after
+// that: a wrong device clock keeps giving this error.
+var ErrKeysharePinRequired = errors.New("keyshare server requires PIN verification")
+
+// KeyshareLinkedEmails returns the email addresses linked to the user's keyshare server account,
+// or ErrKeysharePinRequired without a valid token from KeyshareVerifyPin.
+func (client *IrmaClient) KeyshareLinkedEmails(schemeID irma.SchemeManagerIdentifier) ([]irma.KeyshareLinkedEmail, error) {
+	scheme := client.Configuration.Snapshot().SchemeManagers[schemeID]
+	kss := client.keyshareServers[schemeID]
+	if scheme == nil || kss == nil {
+		return nil, errors.Errorf("not enrolled to keyshare server of scheme %s", schemeID)
+	}
+	if !kss.tokenValid(client.Configuration) {
+		return nil, ErrKeysharePinRequired
+	}
+
+	transport := irma.NewHTTPTransport(scheme.KeyshareServer, !client.Preferences.DeveloperMode)
+	transport.SetHeader(kssUsernameHeader, kss.Username)
+	transport.SetHeader(kssAuthHeader, kss.token)
+	var emails []irma.KeyshareLinkedEmail
+	// The transport does not log this response: the server sends it with Cache-Control: no-store
+	if err := transport.Get("api/v2/users/emails", &emails); err != nil {
+		// Not any 403: a deleted account or a proxy gives one too, and the PIN does not help then
+		if serr, ok := err.(*irma.SessionError); ok && serr.RemoteError != nil && serr.RemoteError.ErrorName == "UNAUTHORIZED" {
+			return nil, ErrKeysharePinRequired
+		}
+		return nil, err
+	}
+	return emails, nil
+}
+
 func (client *IrmaClient) KeyshareChangePin(oldPin string, newPin string) {
 	go func() {
 		// Check whether all keyshare servers are available.

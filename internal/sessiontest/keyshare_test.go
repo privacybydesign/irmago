@@ -99,6 +99,53 @@ func TestKeyshareAttributeRenewal(t *testing.T) {
 	doSession(t, disclosureRequest, client, irmaServer, nil, nil, nil, nil)
 }
 
+func TestKeyshareLinkedEmails(t *testing.T) {
+	schemeID := irma.NewSchemeManagerIdentifier("test")
+	keyshareServer := testkeyshare.StartKeyshareServerWithDB(t, logger, schemeID, 0)
+	defer keyshareServer.Stop()
+	c, _ := createClient(t)
+	defer c.Close()
+
+	expected := []irma.KeyshareLinkedEmail{{Email: "a@example.com"}, {Email: "b@example.com", DeleteInProgress: true}}
+	other := []irma.KeyshareLinkedEmail{{Email: "other@example.com"}}
+	linkedEmails := map[string][]irma.KeyshareLinkedEmail{"": other, "legacyuser": other, "testusername": other}
+	// The remaining account is that of our client, with a username that the server chose
+	for _, user := range keyshareServer.DB.DumpUsers() {
+		if linkedEmails[user.Username] == nil {
+			linkedEmails[user.Username] = expected
+		}
+	}
+	keyshareServer.DB.Lock()
+	keyshareServer.DB.LinkedEmails = linkedEmails
+	keyshareServer.DB.Unlock()
+
+	t.Run("WithToken", func(t *testing.T) {
+		c.DeleteKeyshareTokens() // enrolling left one
+		success, _, _, err := c.KeyshareVerifyPin("12345", schemeID)
+		require.NoError(t, err)
+		require.True(t, success)
+
+		emails, err := c.KeyshareLinkedEmails(schemeID)
+		require.NoError(t, err)
+		require.Equal(t, expected, emails)
+	})
+
+	t.Run("WithoutToken", func(t *testing.T) {
+		c.DeleteKeyshareTokens()
+		emails, err := c.KeyshareLinkedEmails(schemeID)
+		require.ErrorIs(t, err, irmaclient.ErrKeysharePinRequired)
+		require.Empty(t, emails)
+
+		// A wrong PIN gives no token
+		success, _, _, err := c.KeyshareVerifyPin("54321", schemeID)
+		require.NoError(t, err)
+		require.False(t, success)
+		emails, err = c.KeyshareLinkedEmails(schemeID)
+		require.ErrorIs(t, err, irmaclient.ErrKeysharePinRequired)
+		require.Empty(t, emails)
+	})
+}
+
 // Use the existing keyshare enrollment and credentials
 // in a keyshare session of each session type.
 func TestKeyshareSessions(t *testing.T) {
