@@ -35,7 +35,7 @@ import (
 
 func TestMain(m *testing.M) {
 	irma.Logger.SetLevel(logrus.FatalLevel)
-	common.ForceHTTPS = false // globally disable https enforcement
+	common.ForceHTTPS.Store(false) // globally disable https enforcement
 
 	// Create HTTP server for scheme managers
 	test.StartSchemeManagerHttpServer()

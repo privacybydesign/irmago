@@ -217,7 +217,7 @@ func setPairingMethod(method irma.PairingMethod, handler *testhelpers.TestHandle
 }
 
 func expectedRequestorInfo(t *testing.T, conf *irma.Configuration) *irma.RequestorInfo {
-	if common.ForceHTTPS {
+	if common.ForceHTTPS.Load() {
 		return irma.NewRequestorInfo("localhost")
 	}
 	require.Contains(t, conf.Snapshot().Requestors, "localhost")

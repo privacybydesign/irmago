@@ -223,7 +223,7 @@ func (transport *HTTPTransport) request(
 	contenttype string,
 ) (response *http.Response, err error) {
 	u := transport.Server + url
-	if common.ForceHTTPS && transport.ForceHTTPS && !strings.HasPrefix(u, "https") {
+	if common.ForceHTTPS.Load() && transport.ForceHTTPS && !strings.HasPrefix(u, "https") {
 		return nil, &SessionError{ErrorType: ErrorHTTPS, Err: errors.New("remote server does not use https")}
 	}
 

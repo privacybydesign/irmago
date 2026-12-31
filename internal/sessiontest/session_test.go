@@ -1166,8 +1166,8 @@ func TestInsecureProtocolVersion(t *testing.T) {
 }
 
 func TestClientDeveloperMode(t *testing.T) {
-	common.ForceHTTPS = true
-	defer func() { common.ForceHTTPS = false }()
+	common.ForceHTTPS.Store(true)
+	defer common.ForceHTTPS.Store(false)
 	storage, client, _ := parseStorage(t)
 	defer client.Close()
 	defer storage.Close()

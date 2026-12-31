@@ -27,7 +27,7 @@ import (
 )
 
 func init() {
-	common.ForceHTTPS = false // globally disable https enforcement
+	common.ForceHTTPS.Store(false) // globally disable https enforcement
 	Logger.SetLevel(logrus.FatalLevel)
 }
 
