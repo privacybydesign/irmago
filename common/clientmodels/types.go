@@ -87,6 +87,15 @@ type AttributeValue struct {
 	String      *string `json:"string,omitempty"`
 	ImagePath   *string `json:"image_path,omitempty"`
 	Base64Image *string `json:"base64_image,omitempty"`
+
+	// MimeType is the type of a base64_image, so the app can pick a renderer
+	// (an SVG needs another one than a bitmap). Omitted when not recognised.
+	MimeType *string `json:"mime_type,omitempty"`
+
+	// DisplayHint is the attribute type's display hint from the scheme, e.g.
+	// "yesno" or "currency:EUR", so clients can decide how to render the value.
+	// Omitted when the attribute type has no display hint.
+	DisplayHint *string `json:"display_hint,omitempty"`
 }
 
 // NewAttributeValue converts a scalar Go value into an AttributeValue.
@@ -230,7 +239,12 @@ type Credential struct {
 	// Whether or not revocation is supported for this credential.
 	RevocationSupported bool `json:"revocation_supported"`
 	// URL at which this credential can be issued (if any), resolved to the current locale.
+	// Nil when the credential type is Deprecated.
 	IssueURL *string `json:"issue_url"`
+	// Whether the scheme no longer issues this credential type, because it or its
+	// issuer is deprecated. The credential can still be disclosed, but not obtained
+	// again.
+	Deprecated bool `json:"deprecated"`
 }
 
 // CredentialToLogCredential converts a Credential to a LogCredential, extracting formats
@@ -289,6 +303,9 @@ type CredentialDescriptor struct {
 	Image        *Image       `json:"image,omitempty"`
 	Attributes   []Attribute  `json:"attributes"`
 	IssueURL     *string      `json:"issue_url,omitempty"`
+	// Format tells the app how to read the claim paths: an mso_mdoc's start
+	// with a namespace. Empty when not tied to one format, as for IRMA.
+	Format CredentialFormat `json:"format,omitempty"`
 }
 
 // CredentialStoreItem is a credential descriptor with FAQ information.
@@ -339,7 +356,12 @@ type SelectableCredentialInstance struct {
 	// Whether or not revocation is supported for this credential.
 	RevocationSupported bool `json:"revocation_supported"`
 	// URL at which this credential can be issued (if any), resolved to the current locale.
+	// Nil when the credential type is Deprecated.
 	IssueURL *string `json:"issue_url"`
+	// Whether the scheme no longer issues this credential type, because it or its
+	// issuer is deprecated. The credential can still be disclosed, but not obtained
+	// again.
+	Deprecated bool `json:"deprecated"`
 }
 
 // NewTranslatedString returns a TranslatedString containing the specified string for each supported language,

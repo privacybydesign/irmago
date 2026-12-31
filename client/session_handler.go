@@ -16,6 +16,9 @@ import (
 )
 
 type session struct {
+	// mu guards State and dispatched: the app's goroutine dismisses a session while the
+	// protocol's goroutine updates it. It is held while the state is dispatched to the handler.
+	mu                          sync.Mutex
 	State                       *clientmodels.SessionState
 	handler                     clientmodels.SessionHandler
 	permissionHandler           irmaclient.PermissionHandler
@@ -40,6 +43,7 @@ type session struct {
 	irmaDiscloseRequest irma.AttributeConDisCon
 }
 
+// dispatchState, error and finish are for callers that hold mu.
 func (s *session) dispatchState() {
 	s.handler.UpdateSession(*s.State)
 }
@@ -67,12 +71,17 @@ func (s *session) error(err error) {
 	s.finish()
 }
 
+// fail is error for a caller that does not hold mu.
+func (s *session) fail(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.error(err)
+}
+
 // finish dispatches the session's final state and evicts the session from the
 // manager, so the Sessions map does not grow unboundedly. A repeat of the same
 // state is dropped: HandleUserInteraction's dismissal backstop and a protocol's
-// own Cancelled both report Dismissed. Best-effort, not a guarantee — dispatched,
-// like the State.Status it is compared against, is written from both the UI and
-// protocol goroutines without synchronisation. A *different* later state is not — the
+// own Cancelled both report Dismissed. A *different* later state is not — the
 // backstop is a guess, and OpenID4VCI's Dismiss only logs, so issuance runs on
 // and stores the credential. Swallowing that Success would tell the user their
 // wallet did nothing.
@@ -189,7 +198,7 @@ func requestorInfoToTrustedPartyPtr(info *irma.RequestorInfo, locale string) *cl
 func filterRandomBlindAttributes(irmaConfig *irma.Configuration, credentials []*clientmodels.Credential) {
 	for _, cred := range credentials {
 		credTypeID := irma.NewCredentialTypeIdentifier(cred.CredentialId)
-		credType, ok := irmaConfig.CredentialTypes[credTypeID]
+		credType, ok := irmaConfig.Snapshot().CredentialTypes[credTypeID]
 		if !ok {
 			continue
 		}
@@ -231,6 +240,7 @@ func findCredential(credentials []*clientmodels.Credential, hash string) *client
 					Revoked:                     c.Revoked,
 					RevocationSupported:         c.RevocationSupported,
 					IssueURL:                    c.IssueURL,
+					Deprecated:                  c.Deprecated,
 				}
 			}
 		}
@@ -401,7 +411,7 @@ func createDisclosureChoicesOverview(
 			// request can be arbitrary; frontends rely on Attributes being in
 			// schema order for consistent rendering.
 			for _, f := range perCon {
-				credType, ok := irmaConfig.CredentialTypes[irma.NewCredentialTypeIdentifier(f.CredentialId)]
+				credType, ok := irmaConfig.Snapshot().CredentialTypes[irma.NewCredentialTypeIdentifier(f.CredentialId)]
 				if !ok {
 					continue
 				}
@@ -754,8 +764,10 @@ func (client *Client) HandleUserInteraction(userInteraction clientmodels.Session
 		session.dismisser.Dismiss()
 		// Mark dismissed regardless of protocol: OpenID4VCI's Dismiss does not report
 		// it at all, OpenID4VP's only once its goroutine unwinds. finish drops the repeat.
+		session.mu.Lock()
 		session.State.Status = clientmodels.Status_Dismissed
 		session.finish()
+		session.mu.Unlock()
 	case clientmodels.UI_PreAuthorizedCode:
 		payload := userInteraction.Payload.(clientmodels.SessionPreAuthorizedCodeInteractionPayload)
 		session.preAuthorizedCodeHandler(payload.Proceed, payload.TransactionCode)
@@ -780,10 +792,11 @@ func (client *Client) NewSession(id int, sessionrequest string) {
 	err := json.Unmarshal([]byte(sessionrequest), &sessionReq)
 	if err != nil {
 		irma.Logger.Errorf("failed to parse session request: %v\n", err)
-		session.error(err)
+		session.fail(err)
 		return
 	}
 
+	session.mu.Lock()
 	state.Protocol = sessionReq.Protocol
 	state.ContinueOnSecondDevice = sessionReq.ContinueOnSecondDevice
 
@@ -795,6 +808,7 @@ func (client *Client) NewSession(id int, sessionrequest string) {
 	case irma.ActionSigning:
 		state.Type = clientmodels.Type_Signature
 	}
+	session.mu.Unlock() // not held below: a protocol may call its adapter before NewSession returns
 
 	switch sessionReq.Protocol {
 	case clientmodels.Protocol_OpenID4VP:
@@ -805,10 +819,10 @@ func (client *Client) NewSession(id int, sessionrequest string) {
 		}
 	case clientmodels.Protocol_OpenID4VCI:
 		if sessionReq.OpenID4VCIRedirectUri == "" {
-			session.error(fmt.Errorf("OpenID4VCI session request is missing openid4vci_redirect_uri"))
+			session.fail(fmt.Errorf("OpenID4VCI session request is missing openid4vci_redirect_uri"))
 			return
 		}
-		session.dismisser = client.openid4vciClient.NewSession(id, sessionReq.URL, sessionReq.OpenID4VCIRedirectUri, &openid4vciSessionAdapter{session: session})
+		session.dismisser = client.openid4vciClient.NewSession(id, sessionReq.URL, sessionReq.OpenID4VCIRedirectUri, sessionReq.TransactionCode, &openid4vciSessionAdapter{session: session})
 	default:
 		session.dismisser = client.irmaClient.NewSession(sessionrequest, &irmaSessionAdapter{session: session})
 	}

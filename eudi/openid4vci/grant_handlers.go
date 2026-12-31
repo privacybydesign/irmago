@@ -106,17 +106,16 @@ func (h *AuthorizationCodeFlowHandler) HandleGrant(s *session) (AccessTokenRespo
 		return nil, err
 	}
 
-	// Generate the code_challenge from the code_verifier, using a method supported by the AS (if any)
-	var pkce *pkceParameters
-	challengeProvider := s.issuerSettings.authorizationServerMetadata.GetCodeChallengeProvider()
-	if challengeProvider != nil {
-		codeVerifier := oauth2.GenerateDefaultSizeVerifier()
-		codeChallenge := challengeProvider.GenerateCodeChallenge(codeVerifier)
-
-		pkce = &pkceParameters{
-			CodeVerifier:  codeVerifier,
-			CodeChallenge: codeChallenge,
-		}
+	// Always use PKCE with S256 (see GetCodeChallengeProvider), whether or not the
+	// authorization server advertises it.
+	challengeProvider, err := s.issuerSettings.authorizationServerMetadata.GetCodeChallengeProvider()
+	if err != nil {
+		return nil, err
+	}
+	codeVerifier := oauth2.GenerateDefaultSizeVerifier()
+	pkce := &pkceParameters{
+		CodeVerifier:  codeVerifier,
+		CodeChallenge: challengeProvider.GenerateCodeChallenge(codeVerifier),
 	}
 
 	// ClientIds for testing:  how do we differentiate between them?
@@ -389,8 +388,16 @@ func (h *PreAuthorizedCodeFlowHandler) HandleGrant(s *session) (AccessTokenRespo
 		return nil, err
 	}
 
-	var transactionCodeParameters *clientmodels.PreAuthorizedCodeTransactionCodeParameters = nil
 	txCodeRequired := grant.TxCode != nil
+	if txCodeRequired && s.knownTransactionCode != "" {
+		response, err := h.doTokenRequest(s, grant, &s.knownTransactionCode)
+		if err != nil {
+			return nil, fmt.Errorf("token request with the known transaction code failed: %w", err)
+		}
+		return response, nil
+	}
+
+	var transactionCodeParameters *clientmodels.PreAuthorizedCodeTransactionCodeParameters = nil
 	if txCodeRequired {
 		txCode := grant.TxCode
 

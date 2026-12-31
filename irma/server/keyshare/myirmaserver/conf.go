@@ -81,14 +81,15 @@ func processConfiguration(conf *Configuration) error {
 	if len(conf.EmailAttributes) == 0 {
 		return server.LogError(errors.Errorf("Missing email attributes"))
 	}
+	snapshot := conf.IrmaConfiguration.Snapshot()
 	var multierr multierror.Error
 	for _, attr := range conf.KeyshareAttributes {
-		if conf.IrmaConfiguration.AttributeTypes[attr] == nil {
+		if snapshot.AttributeTypes[attr] == nil {
 			multierr.Errors = append(multierr.Errors, errors.Errorf("Unknown keyshare attribute: %s", attr))
 		}
 	}
 	for _, attr := range conf.EmailAttributes {
-		if conf.IrmaConfiguration.AttributeTypes[attr] == nil {
+		if snapshot.AttributeTypes[attr] == nil {
 			multierr.Errors = append(multierr.Errors, errors.Errorf("Unknown email attribute: %s", attr))
 		}
 	}

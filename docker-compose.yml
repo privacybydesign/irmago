@@ -1,7 +1,7 @@
 services:
   # Dependencies for running unit tests and for running the 'irma' command line tool using one of the test configurations.
   postgres:
-    image: postgres:15
+    image: postgres:17
     environment:
       POSTGRES_USER: testuser
       POSTGRES_PASSWORD: testpassword
@@ -14,7 +14,7 @@ services:
     ports:
       - 5432:5432
   postgres-init:
-    image: postgres:15
+    image: postgres:17
     environment:
       PGHOST: postgres
       PGUSER: testuser
@@ -98,8 +98,6 @@ services:
         condition: service_healthy
       tls_proxy:
         condition: service_started
-      statuslist_agent:
-        condition: service_started
       postgres:
         condition: service_started
       mysql:
@@ -147,7 +145,7 @@ services:
   # its own schema (created by the init below), so there are no table
   # collisions in the one `postgres` database.
   veramo_postgres:
-    image: postgres:16-bookworm
+    image: postgres:17
     environment:
       POSTGRES_DB: postgres
       POSTGRES_USER: postgres
@@ -160,7 +158,7 @@ services:
       - 5434:5432
 
   veramo_postgres_init:
-    image: postgres:16-bookworm
+    image: postgres:17
     environment:
       PGHOST: veramo-postgres.localhost
       PGUSER: postgres
@@ -173,9 +171,9 @@ services:
     # Wait until the postgres server is actually accepting connections before
     # issuing the CREATE SCHEMA. A naive `sleep 3` is too short on cold CI
     # runners and causes flaky init failures. One schema per consumer —
-    # `agent` (OID4VCI issuer), `verifier` (OID4VP verifier), `statuslist`
-    # (status-list agent) — which is what keeps them isolated in the shared DB.
-    command: /bin/sh -c "until pg_isready -q; do sleep 1; done && psql -c 'CREATE SCHEMA IF NOT EXISTS agent' -c 'CREATE SCHEMA IF NOT EXISTS verifier' -c 'CREATE SCHEMA IF NOT EXISTS statuslist'"
+    # `agent` (OID4VCI issuer) and `verifier` (OID4VP verifier) — which is what
+    # keeps them isolated in the shared DB.
+    command: /bin/sh -c "until pg_isready -q; do sleep 1; done && psql -c 'CREATE SCHEMA IF NOT EXISTS agent' -c 'CREATE SCHEMA IF NOT EXISTS verifier'"
 
   veramo_openid4vci_mock_authorization_server:
     build:
@@ -191,11 +189,14 @@ services:
       - 9090:9090
 
   veramo_openid4vci:
-    # NOTE (status lists): bumped 1.4.1 -> 1.5.5 to get IETF Token Status
-    # List support (it attaches `status.status_list {idx,uri}` to issued
-    # dc+sd-jwt creds and proxies revoke to the statuslist_agent).
+    # Our fork of eduwallet/veramo-agent: upstream v1.8 plus patches upstream
+    # has not taken. The issuer hosts its own status lists (configured per
+    # credential in conf/metadata) under /<issuer>/sl/. The patches: IETF
+    # status lists packed LSB-first (upstream reads revoked as valid), W3C
+    # status list credentials typed vc+jwt, no IETF `status` claim on
+    # vc+sd-jwt, and DISABLE_RATE_LIMITS.
     build:
-      context: https://github.com/eduwallet/veramo-agent.git#v1.5.5
+      context: https://github.com/privacybydesign/veramo-agent.git#pbdf-v1.8.0
     command: ["yarn", "start"]
     extra_hosts:
       - "localhost:host-gateway"
@@ -206,8 +207,8 @@ services:
         condition: service_started
     volumes:
       - ./testdata/openid4vci-issuer/conf:/app/conf
-      # Trust the tls_proxy cert so veramo can reach the status list agent
-      # over https if it resolves its DID / uri there.
+      # Trust the tls_proxy cert so veramo can reach its own public origin
+      # over https if it resolves a DID / uri there.
       - ./testdata/configurations/certs/localhost.crt:/usr/local/share/ca-certificates/localhost.crt:ro
     environment:
       NODE_ENV: development
@@ -224,80 +225,21 @@ services:
       BASEURL: https://localhost:8443
       PASSPHRASE: abcdefghijklmnopqrstuvwxyz012345
       CONF_PATH: conf
+      # The test suite issues far more credentials per minute from one
+      # address than the per-IP limits allow.
+      DISABLE_RATE_LIMITS: "true"
     networks:
       irma-net:
         aliases:
           - veramo-openid4vci.localhost
 
-  # ---------------------------------------------------------------------------
-  # IETF Token Status List agent (eduwallet/statuslist-agent).
-  # Hosts the `application/statuslist+jwt` token and the set/revoke admin API
-  # that veramo_openid4vci calls at issuance/revocation. It shares the
-  # veramo_postgres server, isolated in its own `statuslist` schema
-  # (created by veramo_postgres_init).
-  # ---------------------------------------------------------------------------
-  statuslist_agent:
-    # The repo's docker/Dockerfile is a non-functional stub, so build inline
-    # (mirrors the veramo_openid4vp pattern). The signing key is generated at
-    # build time with the agent's own `key` script, then assembled into
-    # local.key with our fixed did:web name — this avoids guessing the
-    # @muisit/cryptokey hex format.
-    build:
-      context: https://github.com/privacybydesign/statuslist-agent.git#46d5c8cc3197cdf4a1e3299f5ac50b4b3f19eefa
-      dockerfile_inline: |
-        FROM node:20-bookworm
-        WORKDIR /app
-        COPY . .
-        RUN corepack enable && yarn install
-        # Generate a valid Ed25519 key with the agent's own tooling and wrap
-        # it into local.key with the did:web name matching the public origin.
-        # NOTE: $$ escapes compose interpolation so the literal $ reaches the
-        # Docker build — otherwise compose expands $KEYHEX / $(...) to empty and
-        # the agent gets a blank signing key (can't sign tokens -> 404 on fetch).
-        RUN KEYHEX="$$(yarn --silent key Ed25519 | tail -n1)" && \
-            printf '{"name":"did:web:localhost%%3A8445","privateKeyHex":"%s","type":"Ed25519"}\n' "$$KEYHEX" > /app/local.key
-        CMD ["yarn", "start"]
-    extra_hosts:
-      - "localhost:host-gateway"
-    depends_on:
-      veramo_postgres_init:
-        condition: service_completed_successfully
-    volumes:
-      # Only the list definitions are mounted; local.key is built into the image.
-      - ./testdata/statuslist-agent/conf/lists:/app/conf/lists:ro
-    environment:
-      NODE_ENV: development
-      DB_HOST: veramo-postgres.localhost
-      DB_PORT: 5432
-      DB_USER: postgres
-      DB_PASSWORD: testpassword
-      DB_NAME: postgres
-      DB_SCHEMA: statuslist
-      KEY_FILE: /app/local.key
-      PORT: 9156
-      LISTEN_ADDRESS: 0.0.0.0
-      # Public origin (via tls_proxy :8445) — determines the token `uri`/`sub`
-      # and the did:web the wallet resolves. Admin calls from veramo use the
-      # internal http alias instead (see veramo conf statusLists).
-      BASEURL: https://localhost:8445
-      CONF_PATH: conf
-      # Empty BEARER_TOKEN => list configs are loaded from files (conf/lists).
-      BEARER_TOKEN: ""
-    networks:
-      irma-net:
-        aliases:
-          - statuslist-agent.localhost
-    ports:
-      - 9156:9156
-
   # EUDI Python PID issuer authorization server (companion to eudi_pid_issuer_py).
   # Issues pre-authorized codes via POST /preauth_generate (used internally by the
   # backend's /credentialOfferReq2 endpoint).
   eudi_pid_issuer_py_as:
-    image: ghcr.io/eu-digital-identity-wallet/eudi-srv-issuer-oidc-py:0.9.4
+    image: ghcr.io/eu-digital-identity-wallet/eudi-srv-issuer-oidc-py:0.10.0
     volumes:
-      - ./testdata/eudi-pid-issuer-py/as-conf/authorization_config.json:/etc/issuer_config/authorization_config.json:ro
-      - ./testdata/eudi-pid-issuer-py/as-conf/openid-configuration.json:/app/openid-configuration.json:ro
+      - ./testdata/eudi-pid-issuer-py/as-conf/authorization_config.yaml:/etc/issuer_config/authorization_config.yaml:ro
     networks:
       irma-net:
         aliases:
@@ -306,7 +248,7 @@ services:
     healthcheck:
       test:
         - "CMD-SHELL"
-        - "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/.well-known/openid-configuration').close()\""
+        - "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/eudi-pid-issuer-py/oidc/default/.well-known/openid-configuration').close()\""
       interval: 2s
       timeout: 5s
       retries: 30
@@ -316,34 +258,53 @@ services:
   # Issues PID credentials (vct: urn:eudi:pid:1) — a non-URL vct, in contrast to
   # the veramo issuer which only emits URL-form vcts.
   eudi_pid_issuer_py:
-    image: ghcr.io/eu-digital-identity-wallet/eudi-srv-web-issuing-eudiw-py:0.9.4
+    image: ghcr.io/eu-digital-identity-wallet/eudi-srv-web-issuing-eudiw-py:0.11.0
+    # The PID and mDL configurations require key attestations, which the wallet does not support.
+    command:
+      - sh
+      - -c
+      - |
+        python3 - <<'EOF'
+        import json
+        folder = "/app/app/metadata_config/credentials_supported/"
+        for name in ("pid_jwt_vc.json", "pid_mdoc.json", "mdl_mdoc.json"):
+            with open(folder + name) as f:
+                configurations = json.load(f)
+            for configuration in configurations.values():
+                for proof_type in configuration["proof_types_supported"].values():
+                    proof_type.pop("key_attestations_required", None)
+            with open(folder + name, "w") as f:
+                json.dump(configurations, f)
+        EOF
+        exec flask run --host=0.0.0.0
     depends_on:
       eudi_pid_issuer_py_as:
         condition: service_healthy
+      postgres:
+        condition: service_started
     extra_hosts:
       - "localhost:host-gateway"
     volumes:
       - ./testdata/eudi-pid-issuer-py/conf/config_issuer_backend.yaml:/etc/issuer_config/config_issuer_backend.yaml:ro
       # The age-verification credential configuration, overriding the image's
-      # own -- currently a verbatim copy of it, so it changes nothing until
-      # edited.
+      # own without v0.11.0's key_attestations_required, which the wallet does not support.
       #
       # Its credential_metadata.claims is what decides which age_over_NN the
       # issuer *advertises*. On a stock image it also decides what may be
-      # minted: populate_pdata (app/dynamic_func.py) walks the claims declared
+      # minted: populate_pdata (app/services/dynamic_formatter.py) walks the claims declared
       # here and copies a value out of the offer only where one is named, so an
       # element the offer asks for and this file does not declare is discarded
       # before the MSO is signed -- the offer still returns 200 and issuance
-      # still succeeds, just without that element. The patched dynamic_func.py
+      # still succeeds, just without that element. The patched dynamic_formatter.py
       # mounted below lifts that for the age-verification namespace, so here the
       # two came apart: this file governs what is advertised, the patch governs
       # what can be minted. The same file also carries the credential's display
       # name, the "Proof of Age" the wallet shows as a card title.
       #
-      # app/__init__.py loads that directory with os.listdir at start-up, so
+      # The issuer loads that directory with os.listdir at start-up, so
       # replacing the one file is enough -- no image fork -- but the container
       # must be recreated for an edit to take effect:
-      #   docker compose up -d --force-recreate eudi_pid_issuer_py
+      #   docker compose up -d --force-recreate eudi_pid_issuer_py eudi_pid_issuer_py_frontend
       #
       # Keep the list short. The wallet's issuance offer screen enumerates every
       # advertised claim (convertClaimsToAttributes in eudi/openid4vci/client.go),
@@ -369,7 +330,7 @@ services:
       # function; re-vendor it after an image bump, since nothing here will
       # notice upstream changing around the patch. The patch is marked
       # "LOCAL TEST PATCH" inside it.
-      - ./testdata/eudi-pid-issuer-py/patches/dynamic_func.py:/app/app/dynamic_func.py:ro
+      - ./testdata/eudi-pid-issuer-py/patches/dynamic_formatter.py:/app/app/services/dynamic_formatter.py:ro
       - ./testdata/eudi-pid-issuer-py/certs/issuer.key:/etc/eudiw/pid-issuer-dev/privKey/issuer.key:ro
       - ./testdata/eudi-pid-issuer-py/certs/issuer.der:/etc/eudiw/pid-issuer-dev/cert/issuer.der:ro
       - ./testdata/eudi-pid-issuer-py/certs/metadata_signing.key:/etc/eudiw/pid-issuer-dev/cert/metadata_signing.key:ro
@@ -392,7 +353,27 @@ services:
     healthcheck:
       test:
         - "CMD-SHELL"
-        - "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/.well-known/openid-credential-issuer').close()\""
+        - "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/').close()\""
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # Serves /.well-known/openid-credential-issuer, which the backend no longer does since v0.11.0.
+  eudi_pid_issuer_py_frontend:
+    image: ghcr.io/eu-digital-identity-wallet/eudi-srv-web-issuing-frontend-eudiw-py:0.11.0
+    depends_on:
+      eudi_pid_issuer_py:
+        condition: service_healthy
+    volumes:
+      - ./testdata/eudi-pid-issuer-py/frontend-conf/frontend_config.yaml:/etc/issuer_config/frontend_config.yaml:ro
+    # It refuses an http backend_url other than localhost, so it shares the backend's network and needs its own port.
+    network_mode: "service:eudi_pid_issuer_py"
+    command: ["flask", "run", "--host=0.0.0.0", "--port=5001"]
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5001/.well-known/openid-credential-issuer').close()\""
       interval: 2s
       timeout: 5s
       retries: 30
@@ -401,6 +382,11 @@ services:
   # TLS reverse proxy for the veramo issuer/verifier services and the EUDI Python issuer.
   tls_proxy:
     image: nginx:alpine
+    # Reaches the status list server the mdoc status list tests run in the Go
+    # test process (see /mdoc-status-list/ in nginx-tls-proxy.conf). Docker
+    # Desktop defines this name already; Linux needs it spelled out.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       veramo_openid4vci:
         condition: service_started
@@ -411,8 +397,8 @@ services:
       # can start before the issuer is accepting requests on cold runners.
       eudi_pid_issuer_py:
         condition: service_healthy
-      statuslist_agent:
-        condition: service_started
+      eudi_pid_issuer_py_frontend:
+        condition: service_healthy
     volumes:
       - ./testdata/configurations/certs/nginx-tls-proxy.conf:/etc/nginx/nginx.conf:ro
       - ./testdata/configurations/certs/localhost.crt:/etc/nginx/certs/localhost.crt:ro
@@ -425,23 +411,22 @@ services:
     ports:
       - 8443:443
       - 8444:444
-      - 8445:445
 
   # OpenID4VP verifier for integration tests (eduwallet/veramo-verifier).
   # Uses the shared veramo_postgres server, isolated in its own `verifier` schema.
   veramo_openid4vp:
     build:
-      context: https://github.com/eduwallet/veramo-verifier.git#v1.6.0
+      # v1.6.6 is the first version that verifies vc+sd-jwt (SD-JWT-secured VCDM)
+      # presentations. It also reloads the identifier's keys after creating a DID,
+      # so the sed workaround for "Missing keys or identifier" on a fresh DB that
+      # v1.6.0 needed is gone.
+      context: https://github.com/eduwallet/veramo-verifier.git#v1.6.6
       dockerfile_inline: |
         FROM node:20-alpine
         WORKDIR /app
         COPY package.json yarn.lock .yarnrc.yml ./
         RUN yarn install
         COPY . .
-        # Workaround for https://github.com/eduwallet/veramo-verifier/issues/XXX:
-        # initialiseKey() doesn't set identifier.keys on the in-memory object after
-        # creating a new DID, causing "Missing keys or identifier" on a fresh DB.
-        RUN sed -i '/await prepo.save(pKey);/a\        identifier.keys = [dbKey];' src/dids/Store.ts
         CMD ["yarn", "start"]
     extra_hosts:
       - "localhost:host-gateway"

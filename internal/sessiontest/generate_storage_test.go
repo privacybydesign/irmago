@@ -2,24 +2,18 @@ package sessiontest
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
+	"time"
 
-	"github.com/privacybydesign/gabi/signed"
 	rootpkg "github.com/privacybydesign/irmago"
 	"github.com/privacybydesign/irmago/client"
-	"github.com/privacybydesign/irmago/client/clientsettings"
 	"github.com/privacybydesign/irmago/common/clientmodels"
-	"github.com/privacybydesign/irmago/eudi/storage"
-	"github.com/privacybydesign/irmago/internal/common"
-	"github.com/privacybydesign/irmago/internal/crypto/encryption"
-	"github.com/privacybydesign/irmago/internal/test"
+	"github.com/privacybydesign/irmago/eudi/credentials/vcdm"
 	"github.com/privacybydesign/irmago/internal/testkeyshare"
 	"github.com/privacybydesign/irmago/irma"
-	"github.com/privacybydesign/irmago/irma/irmaclient"
+	"github.com/privacybydesign/irmago/irma/server/keyshare/keyshareserver"
 	"github.com/privacybydesign/irmago/testdata"
 	"github.com/stretchr/testify/require"
 )
@@ -43,7 +37,17 @@ import (
 //     (served from the EUDI DB, via the veramo verifier).
 //   - Status list: 1x StatusListCredentialSdJwt (vct https://localhost:8443/vct/statuslist),
 //     revoked at the issuer and then refreshed, so it is stored as revoked.
-//   - Removals, as the final actions: irma-demo.RU.studentCard + 2 spare https://localhost:8443/vct/test.
+//   - mdoc: 1x age-verification mdoc (docType eu.europa.ec.av.1) issued over OpenID4VCI by
+//     the Python PID issuer, then disclosed once over OpenID4VP to the EUDI reference verifier.
+//   - VCDM (vc+sd-jwt, from veramo): TestCredentialVcdm (Vera), disclosed once to the veramo
+//     verifier; StatusListCredentialVcdm, revoked through its Bitstring Status List and then
+//     refreshed; an Open Badges credential with claim images, disclosed once; and a spare
+//     TestCredentialVcdm, removed.
+//   - mdoc status: 1x PID mdoc (docType eu.europa.ec.eudi.pid.1) from the Python PID issuer, with
+//     a Token Status List entry per instance served as a CWT by an in-test server, revoked there
+//     and then refreshed.
+//   - Removals, as the final actions: irma-demo.RU.studentCard, 2 spare https://localhost:8443/vct/test
+//     and the spare VCDM credential.
 //
 // Resulting database state:
 //   - bbolt (bbolt_client_db): irma-demo.MijnOverheid.fullName, irma-demo.MijnOverheid.singleton
@@ -52,35 +56,44 @@ import (
 //   - EUDI sqlcipher (eudi_client_db): one https://localhost:8443/vct/test, one
 //     https://localhost:8443/vct/organization and one https://localhost:8443/vct/statuslist
 //     batch remaining; the status-list batch carries a status.status_list reference with a
-//     LastKnownStatus of INVALID, alongside a cached Status List Token.
+//     LastKnownStatus of INVALID, alongside a cached Status List Token; plus one
+//     eu.europa.ec.av.1 mdoc batch with one instance spent by the disclosure; plus three VCDM
+//     batches: Vera's (disclosed once), the revoked status-list one, and the Open Badge,
+//     whose claim images are stored next to the logos; and the revoked eu.europa.ec.eudi.pid.1
+//     mdoc batch, its instances carrying status.status_list references, alongside a cached CWT
+//     Status List Token.
 //   - Activity logs (merged from both stores): all four types — issuance, disclosure, signature,
-//     removal — returned newest-first, ending with the three removals.
+//     removal — returned newest-first, ending with the four removals.
 func TestGenerateClientStorageForRegressionTests(t *testing.T) {
 	if os.Getenv("GENERATE_STORAGE") == "" {
 		t.Skip("GENERATE_STORAGE not set, skipping storage generation")
 	}
-	outputDir := filepath.Join(test.FindTestdataFolder(t), storageRegressionFixtureDir)
-
 	// Start infrastructure
 	conf := irmaServerConfWithSdJwtEnabled(t)
 	irmaServer := StartIrmaServer(t, conf)
 	defer irmaServer.Stop()
 
-	keyshareServer := testkeyshare.StartKeyshareServerWithDB(t, logger, irma.NewSchemeManagerIdentifier("test"), 0)
+	keyshareServer := testkeyshare.StartKeyshareServerWithDB(t, logger, irma.NewSchemeManagerIdentifier("test"), 0,
+		func(conf *keyshareserver.Configuration) {
+			conf.KeyshareAttributeValidity = int(time.Until(time.Now().AddDate(20, 0, 0)).Hours() / 24)
+		})
 	defer keyshareServer.Stop()
 
-	c, storagePath, sessionHandler := createClientWithStoragePath(t)
+	storagePath := newSnapshotWallet(t)
+	c, clientHandler, sessionHandler := openSnapshotWallet(t, storagePath)
+	c.KeyshareEnroll(irma.NewSchemeManagerIdentifier("test"), nil, "12345", "en")
+	require.NoError(t, clientHandler.AwaitEnrollmentResult())
 
 	// 1. Issue idemix-only credential (MijnOverheid.fullName)
-	issue(t, irmaServer, c, sessionHandler, 1, createMijnOverheidIssuanceRequest())
+	issue(t, irmaServer, c, sessionHandler, 1, withSnapshotValidity(createMijnOverheidIssuanceRequest()))
 	awaitSessionState(t, sessionHandler)
 
 	// 2. Issue combined idemix + sd-jwt credential (test.test.email)
-	issue(t, irmaServer, c, sessionHandler, 2, createIrmaIssuanceRequestWithSdJwts("test.test.email", "email"))
+	issue(t, irmaServer, c, sessionHandler, 2, withSnapshotValidity(createIrmaIssuanceRequestWithSdJwts("test.test.email", "email")))
 	awaitSessionState(t, sessionHandler)
 
 	// 3. Issue singleton credential
-	issue(t, irmaServer, c, sessionHandler, 3, &irma.IssuanceRequest{
+	issue(t, irmaServer, c, sessionHandler, 3, withSnapshotValidity(&irma.IssuanceRequest{
 		LDContext: irma.LDContextIssuanceRequest,
 		Credentials: []*irma.CredentialRequest{
 			{
@@ -90,7 +103,7 @@ func TestGenerateClientStorageForRegressionTests(t *testing.T) {
 				},
 			},
 		},
-	})
+	}))
 	awaitSessionState(t, sessionHandler)
 
 	// 3b. Issue an OpenID4VCI SD-JWT credential so the EUDI (sqlcipher) DB is
@@ -100,7 +113,7 @@ func TestGenerateClientStorageForRegressionTests(t *testing.T) {
 		`{"given_name": "Test", "family_name": "User", "email": "test@example.com"}`)
 
 	// 3c. Issue an idemix-only student card (another credential type).
-	issue(t, irmaServer, c, sessionHandler, 9, createStudentCardIssuanceRequest())
+	issue(t, irmaServer, c, sessionHandler, 9, withSnapshotValidity(createStudentCardIssuanceRequest()))
 	awaitSessionState(t, sessionHandler)
 
 	// 3d. Issue two more OpenID4VCI credentials (more EUDI data, and spare
@@ -125,6 +138,44 @@ func TestGenerateClientStorageForRegressionTests(t *testing.T) {
 	// wallet would still hold the VALID reading taken at issuance.
 	issueStatusListCredential(t, c, sessionHandler, 18)
 	revokeStatusListCredentialViaVeramo(t, statusListCredentialEmail)
+	require.NoError(t, c.RefreshStatuses(context.Background()))
+
+	// 3g. Issue an age-verification mdoc from the Python PID issuer, so the
+	// snapshot holds an mso_mdoc batch: per-instance device keys, the issuer
+	// signed MSO, and the issuer's display metadata.
+	issueAvMdocViaPythonIssuer(t, c, 19, sessionHandler)
+
+	// 3h. Issue an SD-JWT-secured VCDM credential, so the snapshot holds a
+	// vcdm_batches row, its instance, and its holder binding key in the table
+	// VCDM shares with SD-JWT VC. It is a single instance: veramo gives every
+	// copy in a batch its own credentialSubject.id, and v1.5.0 refuses such a
+	// batch.
+	issueCredentialViaOpenID4VCI(t, c, 21, sessionHandler, vcdmCredentialConfigId, vcdmTestClaims)
+
+	// 3i. Issue a VCDM credential with a Bitstring Status List entry and revoke
+	// it, so the snapshot carries bitstring_status_entries and a revoked
+	// LastKnownStatus on a VCDM instance.
+	issueVcdmStatusListCredential(t, c, sessionHandler, 22)
+	revokeCredentialsViaVeramo(t, vcdmStatusListRecordType, vcdmStatusListEmail)
+	require.NoError(t, c.RefreshStatuses(context.Background()))
+
+	// 3j. Issue an Open Badges credential with claim images, so the snapshot
+	// holds stored claim images next to the logos.
+	startClaimImagesServer(t)
+	issueOpenBadgeForSnapshot(t, c, 23, sessionHandler)
+
+	// 3k. Issue a spare VCDM credential, removed at the end.
+	issueCredentialViaOpenID4VCI(t, c, 24, sessionHandler, vcdmCredentialConfigId, vcdmSpareClaims)
+
+	// 3l. Issue a PID mdoc with a Token Status List entry per instance, served
+	// as a CWT, and revoke it. The snapshot then holds mdoc instances with a
+	// status reference and a revoked LastKnownStatus, and a cached CWT Status
+	// List Token. The status list server only hands entries to the PID, so the
+	// age-verification mdoc above has none.
+	mdocStatusList := startMdocStatusListServer(t, mdocStatusListCWT, nil)
+	issueMdocViaPythonIssuer(t, c, 27, sessionHandler, pidMdocConfigId, pidMdocIssuanceData())
+	require.Positive(t, mdocStatusList.entriesHandedOut(), "the issuer should have asked for status list entries")
+	mdocStatusList.setAll(statusListEntryRevoked)
 	require.NoError(t, c.RefreshStatuses(context.Background()))
 
 	// Verify credentials are present
@@ -218,6 +269,33 @@ func TestGenerateClientStorageForRegressionTests(t *testing.T) {
 	orgVpSession = awaitSessionState(t, sessionHandler)
 	require.Equal(t, clientmodels.Status_Success, orgVpSession.Status)
 
+	// 7g. Disclose the mdoc to the EUDI reference verifier, which spends one
+	// batch instance and writes an mdoc disclosure log.
+	discloseAvMdocOnce(t, c, sessionHandler, 20)
+
+	// 7h. Disclose the VCDM credential to the veramo verifier as a vp+jwt,
+	// which spends one instance and writes a VCDM disclosure log. The query
+	// also matches the status-list and spare VCDM credentials; pick Vera's.
+	discloseVcdmToVeramo(t, c, sessionHandler, 25, vcdmDcqlQuery(
+		`"meta": {"type_values": [["`+vcdmVerifiableCredentialIri+`", "`+vcdmCredentialType+`"]]}`,
+		[]any{"credentialSubject", "given_name"},
+		[]any{"credentialSubject", "email"},
+	), func(cred *clientmodels.SelectableCredentialInstance) bool {
+		return vcdmSubjectValue(cred.Attributes, "email") == "vera@example.com"
+	})
+
+	// 7i. Disclose the Open Badges credential, so a disclosure log holds claim
+	// images. A log entry's images cannot be fetched again, so this is what
+	// shows whether stored claim images still load.
+	discloseVcdmToVeramo(t, c, sessionHandler, 26, vcdmDcqlQuery("",
+		[]any{"credentialSubject", "photo"},
+		[]any{"credentialSubject", "achievement"},
+		[]any{"credentialSubject", "logo"},
+		[]any{"credentialSubject", "broken"},
+	), func(cred *clientmodels.SelectableCredentialInstance) bool {
+		return cred.Name == openBadgeCredentialName
+	})
+
 	// 8. Remove several credentials as the final actions, so the newest activity
 	// logs are an ordered run of removals. Keep the credentials the regression
 	// test asserts on: fullName, singleton, email, and one OpenID4VCI credential.
@@ -227,6 +305,8 @@ func TestGenerateClientStorageForRegressionTests(t *testing.T) {
 		"test.test.email":                         true,
 		"https://localhost:8443/vct/organization": true, // keep the deeply nested credential
 		"https://localhost:8443/vct/statuslist":   true, // keep the revoked status-list credential
+		eudiPidIssuerPyAvDocType:                  true, // keep the mdoc
+		pidMdocDocType:                            true, // keep the revoked PID mdoc
 	}
 	creds, _, err = c.GetCredentials()
 	require.NoError(t, err)
@@ -241,10 +321,18 @@ func TestGenerateClientStorageForRegressionTests(t *testing.T) {
 		if cred.CredentialId == "https://localhost:8443/vct/test" && credentialAttrValue(cred, "given_name") == "Test" {
 			continue
 		}
+		// Keep Vera's VCDM credential, the revoked status-list one and the Open
+		// Badge; remove only the spare VCDM credential.
+		if cred.Name == openBadgeCredentialName {
+			continue
+		}
+		if cred.CredentialId == vcdmCredentialId && vcdmSubjectValue(cred.Attributes, "email") != vcdmSpareEmail {
+			continue
+		}
 		require.NoError(t, c.RemoveCredentialsByHash(cred.CredentialInstanceIds))
 		removals++
 	}
-	require.Equal(t, 3, removals, "expected exactly 3 credential removals")
+	require.Equal(t, 4, removals, "expected exactly 4 credential removals")
 
 	// Log final state
 	logs, err := c.LoadNewestLogs(100)
@@ -264,84 +352,24 @@ func TestGenerateClientStorageForRegressionTests(t *testing.T) {
 	// Close client to flush database
 	require.NoError(t, c.Close())
 
-	// Copy the storage to a versioned subdirectory
-	versionDir := filepath.Join(outputDir, "v"+rootpkg.Version)
-	require.NoError(t, common.EnsureDirectoryExists(versionDir))
-
-	copyFile(t, filepath.Join(storagePath, "db2"), filepath.Join(versionDir, "bbolt_client_db"))
-	copyFile(t, filepath.Join(storagePath, "eudi", storage.DbFilename), filepath.Join(versionDir, "eudi_client_db"))
-	copyFile(t, filepath.Join(storagePath, "ecdsa_sk.pem"), filepath.Join(versionDir, "ecdsa_sk.pem"))
-
-	// Save the keyshare server's user database so the regression test can
-	// start a keyshare server that recognizes the enrolled user.
-	keyshareUsers := keyshareServer.DB.DumpUsers()
-	keyshareUsersBts, err := json.Marshal(keyshareUsers)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(versionDir, "keyshare_users.json"), keyshareUsersBts, 0644))
-
-	metadata := map[string]any{
-		"description": "Client storage generated for regression testing",
-		"credentials": creds,
-		"logs":        logs,
-		"aes_key":     "asdfasdfasdfasdfasdfasdfasdfasdf",
-	}
-	metadataBts, err := json.MarshalIndent(metadata, "", "  ")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(versionDir, "metadata.json"), metadataBts, 0644))
-
-	fmt.Printf("Storage written to %s\n", versionDir)
+	dir := snapshotDir(t, "v"+rootpkg.Version)
+	saveSnapshot(t, storagePath, dir, keyshareServer.DB)
+	fmt.Printf("Storage written to %s\n", dir)
 }
 
-func createClientWithStoragePath(t *testing.T) (*client.Client, string, *MockSessionHandler) {
-	var aesKey [32]byte
-	copy(aesKey[:], "asdfasdfasdfasdfasdfasdfasdfasdf")
-
-	path := test.FindTestdataFolder(t)
-	storageFolder := test.CreateTestStorage(t)
-	storagePath := filepath.Join(storageFolder, "client")
-	irmaConfigurationPath := filepath.Join(storagePath, "irma_configuration")
-	eudiAppDataPath := filepath.Join(storagePath, "eudi")
-
-	require.NoError(t, common.CopyDirectory(filepath.Join(path, "irma_configuration"), filepath.Join(storagePath, "irma_configuration")))
-	require.NoError(t, common.EnsureDirectoryExists(eudiAppDataPath))
-
-	// Install issuer + verifier trust anchors (encrypted, matching how the
-	// regression reader loads them) so OpenID4VCI issuance and OpenID4VP
-	// disclosure can verify the issuer/relying-party certificate chains.
-	encMiddleware := encryption.NewAESEncryptionMiddleware(aesKey)
-
-	issuerCertsPath := filepath.Join(storagePath, "eudi", "issuers", "certificates")
-	require.NoError(t, common.EnsureDirectoryExists(issuerCertsPath))
-	encIssuer, err := encMiddleware.Encrypt(testdata.IssuerCert_openid4vc_staging_yivi_app_Bytes)
-	require.NoError(t, err)
-	require.NoError(t, common.SaveFile(filepath.Join(issuerCertsPath, "issuer_cert_openid4vc_staging_yivi_app.pem"), encIssuer))
-
-	verifierCertsPath := filepath.Join(storagePath, "eudi", "verifiers", "certificates")
-	require.NoError(t, common.EnsureDirectoryExists(verifierCertsPath))
-	encVerifierCA, err := encMiddleware.Encrypt(testdata.VerifierCACertBytes)
-	require.NoError(t, err)
-	require.NoError(t, common.SaveFile(filepath.Join(verifierCertsPath, "ca.pem"), encVerifierCA))
-
-	// Generate signer key and persist it so the regression test can reload it
-	privateKey, err := signed.GenerateKey()
-	require.NoError(t, err)
-	pemBts, err := signed.MarshalPemPrivateKey(privateKey)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(storagePath, "ecdsa_sk.pem"), pemBts, 0644))
-	signer := test.LoadSigner(t, privateKey)
-
-	clientHandler := irmaclient.NewMockClientHandler()
-	sessionHandler := &MockSessionHandler{
-		SessionChan: make(chan clientmodels.SessionState, 10),
+// withSnapshotValidity makes every credential in req valid for 20 years. With
+// IRMA's default of 6 months, a snapshot's IRMA credentials would expire long
+// before the snapshot stops mattering. The IRMA server's expiry check can be
+// skipped, but an IRMA-issued SD-JWT carries the same expiry as exp, and an
+// external OpenID4VP verifier rejects it once that has passed. Snapshots up to
+// v1.4.0 predate this and fall back to fresh credentials (see
+// replaceExpiredEmailSdJwts).
+func withSnapshotValidity(req *irma.IssuanceRequest) *irma.IssuanceRequest {
+	validity := irma.Timestamp(time.Now().AddDate(20, 0, 0))
+	for _, cred := range req.Credentials {
+		cred.Validity = &validity
 	}
-	c, err := client.New(storagePath, irmaConfigurationPath, eudiAppDataPath, clientHandler, sessionHandler, signer, aesKey, "en")
-	require.NoError(t, err)
-
-	c.SetPreferences(clientsettings.Preferences{DeveloperMode: true})
-	c.KeyshareEnroll(irma.NewSchemeManagerIdentifier("test"), nil, "12345", "en")
-	require.NoError(t, clientHandler.AwaitEnrollmentResult())
-
-	return c, storagePath, sessionHandler
+	return req
 }
 
 // credentialAttrValue returns the string value of a top-level attribute, or ""
@@ -355,12 +383,101 @@ func credentialAttrValue(cred *clientmodels.Credential, key string) string {
 	return ""
 }
 
-func copyFile(t *testing.T, src, dst string) {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		t.Logf("Warning: could not read %s: %v", src, err)
-		return
+// The spare VCDM credential, issued only to be removed: its removal log is the
+// snapshot's VCDM removal entry.
+const vcdmSpareEmail = "spare-vcdm@example.com"
+
+var vcdmSpareClaims = `{
+	"given_name": "Spare",
+	"family_name": "Modell",
+	"email": "` + vcdmSpareEmail + `"
+}`
+
+// vcdmSubjectValue returns the string value of credentialSubject.<key>, or ""
+// if absent.
+func vcdmSubjectValue(attrs []clientmodels.Attribute, key string) string {
+	for _, a := range attrs {
+		if len(a.ClaimPath) == 2 && a.ClaimPath[0] == "credentialSubject" && a.ClaimPath[1] == key &&
+			a.Value != nil && a.Value.String != nil {
+			return *a.Value.String
+		}
 	}
-	require.NoError(t, os.WriteFile(dst, data, 0644))
-	t.Logf("Copied %s -> %s (%d bytes)", src, dst, len(data))
+	return ""
+}
+
+// issueOpenBadgeForSnapshot issues the Open Badges test credential, with the
+// same claims and images as testOpenBadgesClaimImages, so the regression test
+// can check them with requireOpenBadgeImages. startClaimImagesServer must be
+// running: the wallet downloads the images and the context at issuance.
+func issueOpenBadgeForSnapshot(t *testing.T, c *client.Client, sessionId int, sessionHandler *MockSessionHandler) {
+	t.Helper()
+	offer := postOffer(t, preAuthIssuerURL, preAuthAdminToken, fmt.Sprintf(`{
+		"credentials": [%q],
+		"grants": {
+			"urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+				"pre-authorized_code": "generate"
+			}
+		},
+		"credentialDataSupplierInput": {},
+		"credential": {
+			"@context": [%q, %q],
+			"image": {"id": %q, "type": "Image"},
+			"issuer": {"image": %q},
+			"credentialSubject": {
+				"photo": %q,
+				"achievement": {
+					"name": "Schildertechnieken",
+					"image": {"id": %q, "type": "Image"}
+				},
+				"logo": {"id": %q, "type": "Image"},
+				"broken": {"id": %q, "type": "Image"}
+			}
+		}
+	}`, openBadgeCredentialConfigId, vcdm.ContextV2, openBadgeContextURL,
+		logoImageURL, logoImageURL,
+		photoDataURI, badgeImageURL, logoImageURL, missingImageURL))
+	startOpenID4VCISession(t, c, sessionId, offer.URI)
+
+	session := awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, sessionId, clientmodels.Type_Issuance, clientmodels.Status_RequestPreAuthorizedCode)
+	userInteraction(t, c, clientmodels.SessionUserInteraction{
+		SessionId: session.Id,
+		Type:      clientmodels.UI_PreAuthorizedCode,
+		Payload:   clientmodels.SessionPreAuthorizedCodeInteractionPayload{Proceed: true},
+	})
+	session = awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, sessionId, clientmodels.Type_Issuance, clientmodels.Status_RequestPermission)
+	grantPermission(t, c, session.Id)
+	session = awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, sessionId, clientmodels.Type_Issuance, clientmodels.Status_Success)
+}
+
+// discloseVcdmToVeramo runs one vc+sd-jwt disclosure to the veramo verifier,
+// disclosing the owned option whose credential pick accepts, and checks that
+// the verifier accepted the presentation.
+func discloseVcdmToVeramo(t *testing.T, c *client.Client, sessionHandler *MockSessionHandler, sessionId int,
+	dcql string, pick func(*clientmodels.SelectableCredentialInstance) bool) {
+	t.Helper()
+	veramoSession := createVeramoVerifierDcqlSessionWithQuery(t, dcql)
+	startOpenID4VPDisclosureSession(t, c, sessionId, veramoSession.RequestUri)
+
+	session := awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, sessionId, clientmodels.Type_Disclosure, clientmodels.Status_RequestPermission)
+	require.Len(t, session.DisclosurePlan.DisclosureChoicesOverview, 1)
+	var chosen *clientmodels.DisclosureBundle
+	for _, option := range session.DisclosurePlan.DisclosureChoicesOverview[0].OwnedOptions {
+		if pick(option.Credentials[0]) {
+			require.Nil(t, chosen, "more than one owned option matches")
+			chosen = option
+		}
+	}
+	require.NotNil(t, chosen, "no owned option matches")
+	grantPermission(t, c, session.Id, makeDisclosureChoice(chosen))
+
+	session = awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, sessionId, clientmodels.Type_Disclosure, clientmodels.Status_Success)
+
+	result := checkVeramoVerifierOfferStatus(t, veramoSession.State)
+	require.Equal(t, "RESPONSE_RECEIVED", result.Status)
+	requireNoVeramoVcdmErrors(t, result)
 }

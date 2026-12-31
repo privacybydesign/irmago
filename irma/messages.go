@@ -399,6 +399,11 @@ type KeyshareAuthResponseClaims struct {
 	KeyshareAuthResponseData
 }
 
+type KeyshareLinkedEmail struct {
+	Email            string `json:"email"`
+	DeleteInProgress bool   `json:"delete_in_progress"`
+}
+
 type KeysharePinStatus struct {
 	Status  string `json:"status"`
 	Message string `json:"message"`

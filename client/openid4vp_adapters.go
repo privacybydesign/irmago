@@ -14,12 +14,16 @@ type openid4vpSessionAdapter struct {
 }
 
 func (a *openid4vpSessionAdapter) Failure(err *clientmodels.SessionError) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_Error
 	a.session.State.Error = err
 	a.session.finish()
 }
 
 func (a *openid4vpSessionAdapter) Cancelled() {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_Dismissed
 	a.session.finish()
 }
@@ -28,10 +32,14 @@ func (a *openid4vpSessionAdapter) Cancelled() {
 // that the state dispatched on success carries it to the app, which returns it to
 // the platform's Digital Credentials API.
 func (a *openid4vpSessionAdapter) DeliverDcApiResponse(response string) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.DcApiResponse = response
 }
 
 func (a *openid4vpSessionAdapter) Success(result string, credentialLogs []clientmodels.LogCredential) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	eudi.Logger.Infof("openid4vp session success: %s", result)
 
 	// Store the disclosure log in the EUDI SQLCipher database. We log even when
@@ -52,6 +60,8 @@ func (a *openid4vpSessionAdapter) RequestVerificationPermission(
 	queryIds []dcql.ChoiceQueryIds,
 	callback openid4vp.PermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_RequestPermission
 	a.session.State.Type = clientmodels.Type_Disclosure
 	a.session.State.Protocol = clientmodels.Protocol_OpenID4VP

@@ -99,29 +99,29 @@ type TestHandler struct {
 	FrontendTransport  *irma.HTTPTransport
 }
 
-func (th TestHandler) KeyshareBlocked(manager irma.SchemeManagerIdentifier, duration int) {
+func (th *TestHandler) KeyshareBlocked(manager irma.SchemeManagerIdentifier, duration int) {
 	th.Failure(&irma.SessionError{Err: errors.New("KeyshareBlocked")})
 }
-func (th TestHandler) KeyshareEnrollmentMissing(manager irma.SchemeManagerIdentifier) {
+func (th *TestHandler) KeyshareEnrollmentMissing(manager irma.SchemeManagerIdentifier) {
 	th.Failure(&irma.SessionError{Err: errors.Errorf("Missing keyshare server %s", manager.String())})
 }
-func (th TestHandler) StatusUpdate(action irma.Action, status irma.ClientStatus) {}
+func (th *TestHandler) StatusUpdate(action irma.Action, status irma.ClientStatus) {}
 func (th *TestHandler) Success(result string) {
 	th.Result = result
 	th.C <- nil
 }
-func (th TestHandler) Cancelled() {
+func (th *TestHandler) Cancelled() {
 	th.Failure(&irma.SessionError{Err: errors.New("Cancelled")})
 }
-func (th TestHandler) Failure(err *irma.SessionError) {
+func (th *TestHandler) Failure(err *irma.SessionError) {
 	select {
 	case th.C <- &SessionResult{Err: err}:
 	default:
 		th.T.Fatal(err)
 	}
 }
-func (th TestHandler) ClientReturnURLSet(clientReturnUrl string) {}
-func (th TestHandler) RequestVerificationPermission(request *irma.DisclosureRequest, satisfiable bool, candidates [][]irmaclient.DisclosureCandidates, ServerName *irma.RequestorInfo, callback irmaclient.PermissionHandler) {
+func (th *TestHandler) ClientReturnURLSet(clientReturnUrl string) {}
+func (th *TestHandler) RequestVerificationPermission(request *irma.DisclosureRequest, satisfiable bool, candidates [][]irmaclient.DisclosureCandidates, ServerName *irma.RequestorInfo, callback irmaclient.PermissionHandler) {
 	if !satisfiable {
 		th.Failure(&irma.SessionError{ErrorType: irma.ErrorType("UnsatisfiableRequest")})
 		return
@@ -150,25 +150,25 @@ func (th TestHandler) RequestVerificationPermission(request *irma.DisclosureRequ
 		callback(true, &choice)
 	})
 }
-func (th TestHandler) RequestIssuancePermission(request *irma.IssuanceRequest, satisfiable bool, candidates [][]irmaclient.DisclosureCandidates, ServerName *irma.RequestorInfo, callback irmaclient.PermissionHandler) {
+func (th *TestHandler) RequestIssuancePermission(request *irma.IssuanceRequest, satisfiable bool, candidates [][]irmaclient.DisclosureCandidates, ServerName *irma.RequestorInfo, callback irmaclient.PermissionHandler) {
 	th.RequestVerificationPermission(&request.DisclosureRequest, satisfiable, candidates, ServerName, callback)
 }
-func (th TestHandler) RequestSignaturePermission(request *irma.SignatureRequest, satisfiable bool, candidates [][]irmaclient.DisclosureCandidates, ServerName *irma.RequestorInfo, callback irmaclient.PermissionHandler) {
+func (th *TestHandler) RequestSignaturePermission(request *irma.SignatureRequest, satisfiable bool, candidates [][]irmaclient.DisclosureCandidates, ServerName *irma.RequestorInfo, callback irmaclient.PermissionHandler) {
 	th.RequestVerificationPermission(&request.DisclosureRequest, satisfiable, candidates, ServerName, callback)
 }
-func (th TestHandler) RequestSchemeManagerPermission(manager *irma.SchemeManager, callback func(proceed bool)) {
+func (th *TestHandler) RequestSchemeManagerPermission(manager *irma.SchemeManager, callback func(proceed bool)) {
 	// Do callback asynchronously to simulate user giving permission.
 	time.AfterFunc(100*time.Millisecond, func() {
 		callback(true)
 	})
 }
-func (th TestHandler) RequestPin(remainingAttempts int, callback irmaclient.PinHandler) {
+func (th *TestHandler) RequestPin(remainingAttempts int, callback irmaclient.PinHandler) {
 	// Do callback asynchronously to simulate user entering pin.
 	time.AfterFunc(100*time.Millisecond, func() {
 		callback(true, "12345")
 	})
 }
-func (th TestHandler) PairingRequired(pairingCode string) {
+func (th *TestHandler) PairingRequired(pairingCode string) {
 	// Send pairing code via channel to calling test. This is done such that
 	// calling tests can detect it when this handler is skipped unexpectedly.
 	if th.PairingCodeChan != nil {

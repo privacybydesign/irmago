@@ -17,13 +17,18 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 	locale := client.locale()
 	result := []*clientmodels.CredentialStoreItem{}
 
-	for _, cred := range irmaConfig.CredentialTypes {
+	snapshot := irmaConfig.Snapshot()
+	for _, cred := range snapshot.CredentialTypes {
 		if !cred.IsInCredentialStore {
+			continue
+		}
+		// Adding one would only lead to an issuer that no longer issues it.
+		if irmaConfig.CredentialTypeDeprecated(cred.Identifier()) {
 			continue
 		}
 
 		issuerId := cred.IssuerIdentifier()
-		issuer, ok := irmaConfig.Issuers[issuerId]
+		issuer, ok := snapshot.Issuers[issuerId]
 
 		if !ok {
 			return nil, fmt.Errorf("failed to get issuer info for %s", issuerId.String())
@@ -44,7 +49,8 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 				ClaimPath:   []any{attr.ID},
 				DisplayName: dn,
 				Value: &clientmodels.AttributeValue{
-					Type: displayHintToAttributeType(attr.DisplayHint),
+					Type:        displayHintToAttributeType(attr.DisplayHint),
+					DisplayHint: displayHintPtr(attr.DisplayHint),
 				},
 			})
 		}
@@ -138,14 +144,15 @@ func createCredentialDescriptor(
 	locale string,
 ) (*clientmodels.CredentialDescriptor, error) {
 	id := attrs[0].Type.CredentialTypeIdentifier()
-	info, ok := irmaConfig.CredentialTypes[id]
+	snapshot := irmaConfig.Snapshot()
+	info, ok := snapshot.CredentialTypes[id]
 
 	if !ok {
 		return nil, fmt.Errorf("failed to find credential info for %s", id.String())
 	}
 
 	issuerId := info.IssuerIdentifier()
-	issuer := irmaConfig.Issuers[issuerId]
+	issuer := snapshot.Issuers[issuerId]
 	attributes := []clientmodels.Attribute{}
 
 	// only put the requested attributes in the descriptor
@@ -183,19 +190,30 @@ func createCredentialDescriptor(
 		Category:     category,
 		Image:        clientmodels.ImageFromFile(info.Logo(irmaConfig)),
 		Attributes:   attributes,
-		IssueURL:     issueURL,
+		IssueURL:     issueURLUnlessDeprecated(irmaConfig, id, issueURL),
 	}, nil
 }
 
+// issueURLUnlessDeprecated returns issueURL, or nil when the scheme no longer
+// issues the credential type: its issue URL can outlive the issuer behind it, as
+// iDIN's did. Without an issue URL the app offers no way to obtain it.
+func issueURLUnlessDeprecated(irmaConfig *irma.Configuration, id irma.CredentialTypeIdentifier, issueURL *string) *string {
+	if irmaConfig.CredentialTypeDeprecated(id) {
+		return nil
+	}
+	return issueURL
+}
+
 func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialTypeIdentifier, locale string) (*clientmodels.CredentialDescriptor, error) {
-	info, ok := irmaConfig.CredentialTypes[id]
+	snapshot := irmaConfig.Snapshot()
+	info, ok := snapshot.CredentialTypes[id]
 
 	if !ok {
 		return nil, fmt.Errorf("failed to find credential info for %s", id.String())
 	}
 
 	issuerId := info.IssuerIdentifier()
-	issuer := irmaConfig.Issuers[issuerId]
+	issuer := snapshot.Issuers[issuerId]
 	attributes := []clientmodels.Attribute{}
 
 	for _, at := range sortedAttributeTypes(info.AttributeTypes) {
@@ -220,7 +238,7 @@ func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialT
 		Category:     category,
 		Image:        clientmodels.ImageFromFile(info.Logo(irmaConfig)),
 		Attributes:   attributes,
-		IssueURL:     issueURL,
+		IssueURL:     issueURLUnlessDeprecated(irmaConfig, id, issueURL),
 	}, nil
 }
 
@@ -231,6 +249,7 @@ func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialT
 // deleted) instead of failing the whole list. One corrupt credential must never
 // blank the overview.
 func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.CredentialInfoList, locale string) ([]*clientmodels.Credential, []*clientmodels.ProblematicCredential) {
+	snapshot := irmaConfig.Snapshot()
 	result := []*clientmodels.Credential{}
 	intermediateResult := map[string]*clientmodels.Credential{}
 	problematic := []*clientmodels.ProblematicCredential{}
@@ -280,7 +299,7 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 		} else
 		// if there's no existing one we create a new one
 		{
-			info, ok := irmaConfig.CredentialTypes[id]
+			info, ok := snapshot.CredentialTypes[id]
 
 			if !ok {
 				addProblematic(instanceHash, format, cred.Hash, id.String(),
@@ -289,7 +308,7 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 			}
 
 			issuerId := info.IssuerIdentifier()
-			issuer := irmaConfig.Issuers[issuerId]
+			issuer := snapshot.Issuers[issuerId]
 			attributes := []clientmodels.Attribute{}
 
 			for _, at := range sortedAttributeTypes(info.AttributeTypes) {
@@ -325,7 +344,8 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 				Attributes:          attributes,
 				Revoked:             cred.Revoked,
 				RevocationSupported: cred.RevocationSupported,
-				IssueURL:            issueURL,
+				IssueURL:            issueURLUnlessDeprecated(irmaConfig, cred.Identifier(), issueURL),
+				Deprecated:          irmaConfig.CredentialTypeDeprecated(cred.Identifier()),
 			}
 
 			issuanceDate := time.Time(cred.SignedOn).Unix()
@@ -390,7 +410,7 @@ func (client *Client) getCredentialsIncludingKeyshare() ([]*clientmodels.Credent
 // filterOutKeyshareCredentials removes credentials that are used for keyshare server enrollment.
 func filterOutKeyshareCredentials(conf *irma.Configuration, creds irma.CredentialInfoList) irma.CredentialInfoList {
 	keyshareCredTypes := make(map[irma.CredentialTypeIdentifier]struct{})
-	for _, scheme := range conf.SchemeManagers {
+	for _, scheme := range conf.Snapshot().SchemeManagers {
 		if scheme.KeyshareAttribute != "" {
 			credType := irma.NewAttributeTypeIdentifier(scheme.KeyshareAttribute).CredentialTypeIdentifier()
 			keyshareCredTypes[credType] = struct{}{}
@@ -417,11 +437,18 @@ func displayHintToAttributeType(s string) clientmodels.AttributeType {
 	return result
 }
 
+func displayHintPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 // buildAttributeValue creates an AttributeValue with the value in the correct field
 // based on the attribute's display hint.
 func buildAttributeValue(displayHint string, rawValue *irma.TranslatedString) *clientmodels.AttributeValue {
 	attrType := displayHintToAttributeType(displayHint)
-	val := &clientmodels.AttributeValue{Type: attrType}
+	val := &clientmodels.AttributeValue{Type: attrType, DisplayHint: displayHintPtr(displayHint)}
 	if rawValue == nil {
 		return val
 	}
@@ -432,6 +459,7 @@ func buildAttributeValue(displayHint string, rawValue *irma.TranslatedString) *c
 	switch attrType {
 	case clientmodels.AttributeType_Base64Image:
 		val.Base64Image = &s
+		val.SetImageMimeType()
 	case clientmodels.AttributeType_Bool:
 		switch strings.ToLower(s) {
 		case "yes":

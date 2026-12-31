@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-errors/errors"
 	"github.com/privacybydesign/irmago/internal/common"
+	"github.com/privacybydesign/irmago/irma"
 	"github.com/privacybydesign/irmago/irma/server"
 	"github.com/privacybydesign/irmago/irma/server/keyshare"
 )
@@ -277,4 +278,24 @@ func (db *postgresDB) addEmailVerification(ctx context.Context, user *User, emai
 		return keyshare.ErrDB
 	}
 	return err
+}
+
+func (db *postgresDB) linkedEmails(ctx context.Context, user *User) ([]irma.KeyshareLinkedEmail, error) {
+	emails := []irma.KeyshareLinkedEmail{} // [] in JSON, not null
+	// Same conditions as user() in myirmaserver/postgresdb.go
+	err := db.db.QueryIterateContext(
+		ctx,
+		"SELECT email, (delete_on IS NOT NULL) AS delete_in_progress FROM irma.emails WHERE user_id = $1 AND (delete_on >= $2 OR delete_on IS NULL)",
+		func(rows *sql.Rows) error {
+			var email irma.KeyshareLinkedEmail
+			err := rows.Scan(&email.Email, &email.DeleteInProgress)
+			emails = append(emails, email)
+			return err
+		},
+		user.id, time.Now().Unix())
+	if err != nil {
+		server.LogError(err, "Failed to query linked email addresses")
+		return nil, keyshare.ErrDB
+	}
+	return emails, nil
 }

@@ -3,9 +3,7 @@ package sessiontest
 import (
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -116,6 +114,21 @@ func testPidAndMdlMdocIssuance(t *testing.T) {
 	require.Equal(t, avIssuerDisplayName, mdl.Issuer.Name)
 	require.Contains(t, mdl.CredentialInstanceIds, clientmodels.Format_MsoMdoc)
 	require.Greater(t, *mdl.BatchInstanceCountsRemaining[clientmodels.Format_MsoMdoc], uint(1))
+
+	// ISO/IEC 18013-5: they must name the country of the document signer certificate (C=NL).
+	for _, element := range []struct {
+		cred *clientmodels.Credential
+		path []any
+	}{
+		{pid, []any{pidMdocNamespace, "issuing_country"}},
+		{mdl, []any{mdlNamespace, "issuing_country"}},
+		{mdl, []any{mdlNamespace, "un_distinguishing_sign"}},
+	} {
+		attr := findAttr(element.cred.Attributes, element.path...)
+		require.NotNil(t, attr, "%v missing", element.path)
+		require.NotNil(t, attr.Value.String, "%v is not a string", element.path)
+		require.Equal(t, "NL", *attr.Value.String, "%v", element.path)
+	}
 
 	logs, err := c.LoadNewestLogs(100)
 	require.NoError(t, err)
@@ -788,27 +801,39 @@ func issueMdocViaPythonIssuer(
 ) {
 	t.Helper()
 
-	status, body := postAvMdocOfferRequest(
-		t,
-		map[string]any{
-			"credentials": []map[string]any{
-				{"credential_configuration_id": credentialConfigId, "data": data},
-			},
-		},
-	)
-	require.Equal(
-		t,
-		http.StatusOK,
-		status,
-		"the issuer should mint an offer for %s: %s",
-		credentialConfigId,
-		body,
-	)
+	session := redeemMdocOfferViaPythonIssuer(t, c, sessionId, sessionHandler, credentialConfigId, data)
+	require.False(t, session.Status == clientmodels.Status_Error && session.Error != nil,
+		"issuance of %s errored: %+v", credentialConfigId, session.Error)
+	requireSessionState(t, session, sessionId, clientmodels.Type_Issuance, clientmodels.Status_RequestPermission)
+	require.Len(t, session.OfferedCredentials, 1)
 
-	var offerJSON map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &offerJSON))
-	txCode := extractTxCodeValue(t, offerJSON)
-	require.NotEmpty(t, txCode, "the offer must embed a tx_code")
+	grantPermission(t, c, session.Id)
+
+	session = awaitSessionState(t, sessionHandler)
+	require.False(t, session.Status == clientmodels.Status_Error && session.Error != nil,
+		"issuance of %s errored after permission: %+v", credentialConfigId, session.Error)
+	requireSessionState(t, session, sessionId, clientmodels.Type_Issuance, clientmodels.Status_Success)
+}
+
+// redeemMdocOfferViaPythonIssuer has the issuer mint an offer and the wallet
+// redeem it with its transaction code, and returns the session state that
+// follows: the permission request when the wallet accepted the credential, an
+// error when it refused it.
+func redeemMdocOfferViaPythonIssuer(
+	t *testing.T,
+	c *client.Client,
+	sessionId int,
+	sessionHandler *MockSessionHandler,
+	credentialConfigId string,
+	data map[string]any,
+) clientmodels.SessionState {
+	t.Helper()
+
+	offerJSON, txCode := orderOfferViaPythonIssuer(t, map[string]any{
+		"credentials": []map[string]any{
+			{"credential_configuration_id": credentialConfigId, "data": data},
+		},
+	})
 
 	startOpenID4VCISession(t, c, sessionId, offerUriFromJson(t, offerJSON))
 	session := awaitSessionState(t, sessionHandler)
@@ -833,18 +858,7 @@ func issueMdocViaPythonIssuer(
 		},
 	)
 
-	session = awaitSessionState(t, sessionHandler)
-	require.False(t, session.Status == clientmodels.Status_Error && session.Error != nil,
-		"issuance of %s errored: %+v", credentialConfigId, session.Error)
-	requireSessionState(t, session, sessionId, clientmodels.Type_Issuance, clientmodels.Status_RequestPermission)
-	require.Len(t, session.OfferedCredentials, 1)
-
-	grantPermission(t, c, session.Id)
-
-	session = awaitSessionState(t, sessionHandler)
-	require.False(t, session.Status == clientmodels.Status_Error && session.Error != nil,
-		"issuance of %s errored after permission: %+v", credentialConfigId, session.Error)
-	requireSessionState(t, session, sessionId, clientmodels.Type_Issuance, clientmodels.Status_Success)
+	return awaitSessionState(t, sessionHandler)
 }
 
 // ----------------------------------------------------------------------------

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	cose "github.com/veraison/go-cose"
+
+	"github.com/privacybydesign/irmago/eudi/credentials/statuslist"
 )
 
 // ============================================================
@@ -48,7 +50,7 @@ const credentialValidityPeriod = 90 * 24 * time.Hour
 // the credential it is meant to protect, which matters most for the batches of
 // single-use credentials issued precisely so a holder cannot be followed between
 // relying parties. The EU reference issuer does the same; see is_batch_credential
-// in its formatter_func.py, which zeroes hour, minute and second.
+// in its app/services/formatters.py, which zeroes hour, minute and second.
 //
 // Truncating downwards rather than rounding keeps validFrom in the past, so a
 // credential is never briefly not-yet-valid against a verifier whose clock trails
@@ -242,6 +244,13 @@ func shuffleIdentifiers(identifiers []string) error {
 // holderPub is the holder's device public key — gets embedded in MSO.deviceKeyInfo
 // This locks the credential to the specific device that generated that key pair
 func (iss *TestIssuer) Issue(docType string, namespace string, claims map[string]any, holderPub *ecdsa.PublicKey) (*MDoc, error) {
+	return iss.IssueWithStatus(docType, namespace, claims, holderPub, nil)
+}
+
+// IssueWithStatus is Issue plus a Token Status List reference embedded in
+// the MSO's `status` field (draft-ietf-oauth-status-list-15 §6.3.2), for
+// tests exercising status-aware verification. A nil status is Issue.
+func (iss *TestIssuer) IssueWithStatus(docType string, namespace string, claims map[string]any, holderPub *ecdsa.PublicKey, status *statuslist.StatusClaim) (*MDoc, error) {
 	// ── Build IssuerSignedItems ──────────────────────────────────
 	// Claim order is randomized — deliberately NOT sorted — before
 	// digestID assignment. A deterministic order (e.g. alphabetical, which
@@ -322,6 +331,7 @@ func (iss *TestIssuer) Issue(docType string, namespace string, claims map[string
 		DocType:         docType,
 		ValidityInfo:    issuedValidityInfo(time.Now()),
 		DeviceKeyInfo:   DeviceKeyInfo{DeviceKey: deviceKey},
+		Status:          status,
 	}
 
 	// MSO travels as Tag24(CBOR(MSO)) inside issuerAuth's payload — per ISO

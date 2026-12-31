@@ -148,6 +148,12 @@ type RequestorInfo struct {
 	Unverified bool                                   `json:"unverified"`
 	Languages  []string                               `json:"languages"`
 	Wizards    map[IssueWizardIdentifier]*IssueWizard `json:"wizards"`
+	// SupportEmail is the address at which the requestor's own support can be
+	// reached by end users, as opposed to an address for Yivi or for
+	// integrators. Optional.
+	SupportEmail string `json:"support_email,omitempty"`
+	// SupportURL is the requestor's support page for end users. Optional.
+	SupportURL string `json:"support_url,omitempty"`
 }
 
 // RequestorChunk is a number of verified requestors stored together. The RequestorScheme can consist of multiple such chunks
@@ -328,7 +334,7 @@ func populateDepTree(
 // is returned.
 func (deps credentialDependencies) get(id CredentialTypeIdentifier, conf *Configuration, creds map[CredentialTypeIdentifier]struct{}) []IssueWizardItem {
 	if _, present := deps[id]; !present {
-		deps[id] = conf.CredentialTypes[id].Dependencies.WizardContents().ChoosePath(conf, creds)
+		deps[id] = conf.Snapshot().CredentialTypes[id].Dependencies.WizardContents().ChoosePath(conf, creds)
 	}
 	return deps[id]
 }
@@ -791,7 +797,7 @@ func (ct *CredentialType) SchemeManagerIdentifier() SchemeManagerIdentifier {
 }
 
 func (ct *CredentialType) Logo(conf *Configuration) string {
-	scheme := conf.SchemeManagers[ct.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[ct.SchemeManagerIdentifier()]
 	path := filepath.Join(scheme.path(), ct.IssuerID, "Issues", ct.ID, "logo.png")
 	exists, err := common.PathExists(path)
 	if err != nil || !exists {
@@ -802,7 +808,7 @@ func (ct *CredentialType) Logo(conf *Configuration) string {
 
 // Logo returns the absolute path to the issuer's logo, or empty string if not present.
 func (issuer *Issuer) Logo(conf *Configuration) string {
-	scheme := conf.SchemeManagers[issuer.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[issuer.SchemeManagerIdentifier()]
 	path := filepath.Join(scheme.path(), issuer.ID, "logo.png")
 	exists, err := common.PathExists(path)
 	if err != nil || !exists {

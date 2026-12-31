@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -362,7 +361,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		events = newrequest.Revocation[revocationTestCred].Updates[revocationPkCounter].Events
 		require.Equal(t, uint64(2), events[len(events)-1].Index)
 
-		// Use newrequest to update client to index 2 and contruct a disclosure proof
+		// Use newrequest to update client to index 2 and construct a disclosure proof
 		require.NoError(t, client.NonrevPrepare(newrequest))
 		disclosure, _, err = client.Proofs(choice, newrequest)
 		require.NoError(t, err)
@@ -510,7 +509,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		require.Equal(t, irma.RevocationParameters.DefaultUpdateEventCount+3, sacc.Accumulator.Index)
 
 		// Increase revocation update count to enlarge the IRMA server's revocation cache.
-		irmaServer.conf.IrmaConfiguration.CredentialTypes[revocationTestCred].RevocationUpdateCount = 2 * irma.RevocationParameters.DefaultUpdateEventCount
+		irmaServer.conf.IrmaConfiguration.Snapshot().CredentialTypes[revocationTestCred].RevocationUpdateCount = 2 * irma.RevocationParameters.DefaultUpdateEventCount
 
 		// Advance the accumulator further.
 		fakeMultipleRevocations(t, 3, revServerStorage, sacc.Accumulator)
@@ -709,7 +708,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		fakeMultipleRevocations(t, 17, rev, sacc.Accumulator)
 
 		// check /events endpoint
-		url := revServer.conf.IrmaConfiguration.CredentialTypes[revocationTestCred].RevocationServers[0] +
+		url := revServer.conf.IrmaConfiguration.Snapshot().CredentialTypes[revocationTestCred].RevocationServers[0] +
 			"/revocation/irma-demo.MijnOverheid.root/events/2/0/16"
 		req, err := http.NewRequest(http.MethodGet, url, nil)
 		require.NoError(t, err)
@@ -722,7 +721,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		)
 
 		// check /update endpoint
-		url = revServer.conf.IrmaConfiguration.CredentialTypes[revocationTestCred].RevocationServers[0] +
+		url = revServer.conf.IrmaConfiguration.Snapshot().CredentialTypes[revocationTestCred].RevocationServers[0] +
 			"/revocation/irma-demo.MijnOverheid.root/update/16"
 		req, err = http.NewRequest(http.MethodGet, url, nil)
 		require.NoError(t, err)
@@ -747,7 +746,7 @@ func testRevocationAll(t *testing.T, dbType string) {
 		irmaServer := StartIrmaServer(t, nil)
 		defer irmaServer.Stop()
 		conf := irmaServer.conf.IrmaConfiguration
-		credtyp := conf.CredentialTypes[revocationTestCred]
+		credtyp := conf.Snapshot().CredentialTypes[revocationTestCred]
 		servers := credtyp.RevocationServers // save it for re-enabling revocation below
 		credtyp.RevocationServers = nil
 		revAttr := credtyp.AttributeTypes[len(credtyp.AttributeTypes)-1]
@@ -988,37 +987,23 @@ func startRevocationServer(t *testing.T, droptables bool, dbType string) *IrmaSe
 	}
 }
 
-// runAllSchedulerJobs calls RunAll() on the scheduler, and blocks until the jobs have finished.
-// The scheduler has no wait to run all jobs and wait for them to finish, so this function
+// runAllSchedulerJobs calls RunAll() on the scheduler, and blocks until each job has finished a run
+// that started after this call. The scheduler has no way to do that itself:
 // https://github.com/go-co-op/gocron/issues/326
+// It leaves the settings of the scheduler alone: gocron has no lock for changing them while it runs.
 func runAllSchedulerJobs(scheduler *gocron.Scheduler) {
-	// The scheduler library has no
-	// Limit max concurrent jobs so that the job below doesn't run concurrently with others
-	scheduler.SetMaxConcurrentJobs(1, gocron.WaitMode)
+	jobs := scheduler.Jobs()
+	started := make([]int, len(jobs))
+	for i, job := range jobs {
+		started[i] = job.RunCount()
+	}
 
-	// Register a job that we can monitor when it has been executed
-	wg := sync.WaitGroup{}
-	wg.Add(1)
-	job, _ := scheduler.Every(1).Hour().WaitForSchedule().Do(func() {
-		wg.Done()
-	})
-
-	// Now run all jobs
 	scheduler.RunAll()
 
-	// Wait until the last job has been executed
-	wg.Wait()
-	scheduler.Remove(job)
-
-	// Assert all jobs have finished
-outer:
-	for {
-		time.Sleep(10 * time.Millisecond)
-		for _, job := range scheduler.Jobs() {
-			if job.IsRunning() {
-				continue outer
-			}
+	// More runs finished than had started before: one of them started after this call.
+	for i, job := range jobs {
+		for job.FinishedRunCount() <= started[i] {
+			time.Sleep(10 * time.Millisecond)
 		}
-		break outer
 	}
 }

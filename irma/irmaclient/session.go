@@ -137,7 +137,7 @@ func (client *IrmaClient) NewSession(sessionrequest string, handler Handler) Ses
 			handler.Failure(&irma.SessionError{ErrorType: irma.ErrorInvalidRequest, Err: err})
 			return nil
 		}
-		return client.newQrSession(qr, handler)
+		return client.newQrSession(qr, handler, nil)
 	}
 
 	sigRequest := &irma.SignatureRequest{}
@@ -186,7 +186,8 @@ func (client *IrmaClient) newManualSession(request irma.SessionRequest, handler 
 }
 
 // newQrSession creates and starts a new interactive IRMA session
-func (client *IrmaClient) newQrSession(qr *irma.Qr, handler Handler) *session {
+// implicitDisclosure is nil, except for a session that follows another one in a chain: see doSession.
+func (client *IrmaClient) newQrSession(qr *irma.Qr, handler Handler, implicitDisclosure [][]*irma.AttributeIdentifier) *session {
 	if qr.Type == irma.ActionRedirect {
 		newqr := &irma.Qr{}
 		transport := irma.NewHTTPTransport("", !client.Preferences.DeveloperMode)
@@ -198,7 +199,7 @@ func (client *IrmaClient) newQrSession(qr *irma.Qr, handler Handler) *session {
 			handler.Failure(&irma.SessionError{ErrorType: irma.ErrorInvalidRequest, Err: errors.New("infinite static QR recursion")})
 			return nil
 		}
-		return client.newQrSession(newqr, handler)
+		return client.newQrSession(newqr, handler, implicitDisclosure)
 	}
 
 	client.PauseJobs()
@@ -218,6 +219,8 @@ func (client *IrmaClient) newQrSession(qr *irma.Qr, handler Handler) *session {
 		client:         client,
 		done:           doneChannel,
 		prepRevocation: make(chan error),
+		// Set before the session starts: its goroutines read it
+		implicitDisclosure: implicitDisclosure,
 	}
 	client.sessions.add(session)
 
@@ -320,9 +323,9 @@ func requestorInfo(serverURL string, conf *irma.Configuration) *irma.RequestorIn
 	}
 	u, _ := url.ParseRequestURI(serverURL) // Qr validator already checked this for errors
 	hostname := u.Hostname()
-	info, present := conf.Requestors[hostname]
+	info, present := conf.Snapshot().Requestors[hostname]
 
-	if (u.Scheme == "https" || !common.ForceHTTPS) && present &&
+	if (u.Scheme == "https" || !common.ForceHTTPS.Load()) && present &&
 		(info.ValidUntil == nil || info.ValidUntil.After(irma.Timestamp(time.Now()))) {
 		return info
 	} else {
@@ -604,8 +607,7 @@ func (session *session) sendResponse(message any) {
 	session.finish(false)
 
 	if serverResponse != nil && serverResponse.NextSession != nil {
-		session.next = session.client.newQrSession(serverResponse.NextSession, session.Handler)
-		session.next.implicitDisclosure = session.choice.Attributes
+		session.next = session.client.newQrSession(serverResponse.NextSession, session.Handler, session.choice.Attributes)
 	} else {
 		session.Handler.Success(string(messageJson))
 	}
@@ -654,7 +656,7 @@ func (session *session) getProof() (any, error) {
 // and aborts the session if not
 func (session *session) checkKeyshareEnrollment() bool {
 	for id := range session.request.Identifiers().SchemeManagers {
-		distributed := session.client.Configuration.SchemeManagers[id].Distributed()
+		distributed := session.client.Configuration.Snapshot().SchemeManagers[id].Distributed()
 		_, enrolled := session.client.keyshareServers[id]
 		if distributed && !enrolled {
 			session.finish(false)
@@ -700,10 +702,11 @@ func (session *session) IsInteractive() bool {
 // Distributed returns whether or not this session involves a keyshare server.
 func (session *session) Distributed() bool {
 	var smi irma.SchemeManagerIdentifier
+	snapshot := session.client.Configuration.Snapshot()
 	if session.Action == irma.ActionIssuing {
 		for _, credreq := range session.request.(*irma.IssuanceRequest).Credentials {
 			smi = credreq.CredentialTypeID.IssuerIdentifier().SchemeManagerIdentifier()
-			if session.client.Configuration.SchemeManagers[smi].Distributed() {
+			if snapshot.SchemeManagers[smi].Distributed() {
 				return true
 			}
 		}
@@ -716,7 +719,7 @@ func (session *session) Distributed() bool {
 	for _, attrlist := range session.choice.Attributes {
 		for _, ai := range attrlist {
 			smi = ai.Type.CredentialTypeIdentifier().IssuerIdentifier().SchemeManagerIdentifier()
-			if session.client.Configuration.SchemeManagers[smi].Distributed() {
+			if snapshot.SchemeManagers[smi].Distributed() {
 				return true
 			}
 		}
@@ -747,7 +750,10 @@ func panicToError(e any) *irma.SessionError {
 		info = x.String()
 	default: // nop
 	}
-	fmt.Printf("recovering from panic: %v\nstack trace:\n%v\n", info, string(debug.Stack()))
+	// Through the logger rather than stdout: on mobile stdout is the platform
+	// log, which this would write to whatever level the app set. The stack trace
+	// still reaches the app in the SessionError below.
+	irma.Logger.Errorf("recovering from panic: %v\nstack trace:\n%v\n", info, string(debug.Stack()))
 	return &irma.SessionError{ErrorType: irma.ErrorPanic, Info: info + "\n\n" + string(debug.Stack())}
 }
 
