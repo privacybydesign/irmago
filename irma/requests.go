@@ -368,7 +368,7 @@ func (b *BaseRequest) RevocationSupported() bool {
 
 func (b *BaseRequest) Validate(conf *Configuration) error {
 	for credid := range b.Revocation {
-		credtyp, ok := conf.CredentialTypes[credid]
+		credtyp, ok := conf.Snapshot().CredentialTypes[credid]
 		if !ok {
 			return errors.Errorf("cannot requet nonrevocation proof for %s: unknown credential type", credid)
 		}
@@ -508,7 +508,7 @@ func (cdc AttributeConDisCon) Validate(conf *Configuration) error {
 			var nonsingleton *CredentialTypeIdentifier
 			for _, attr := range con {
 				typ := attr.Type.CredentialTypeIdentifier()
-				if !conf.CredentialTypes[typ].IsSingleton {
+				if !conf.Snapshot().CredentialTypes[typ].IsSingleton {
 					if nonsingleton != nil && *nonsingleton != typ {
 						return errors.New("Multiple non-singletons within one inner conjunction are not allowed")
 					} else {
@@ -568,21 +568,13 @@ func (cdc AttributeConDisCon) Iterate(f func(attr *AttributeRequest) error) erro
 // them typically results in a session that the user cannot complete. This is used to
 // warn operators about such requests at session-request validation time.
 func (cdc AttributeConDisCon) DeprecatedAttributes(conf *Configuration) []AttributeTypeIdentifier {
-	now := Timestamp(time.Now())
 	var deprecated []AttributeTypeIdentifier
 	seen := map[AttributeTypeIdentifier]struct{}{}
 	_ = cdc.Iterate(func(attr *AttributeRequest) error {
 		if _, ok := seen[attr.Type]; ok {
 			return nil
 		}
-		credType := conf.CredentialTypes[attr.Type.CredentialTypeIdentifier()]
-		if credType == nil {
-			return nil
-		}
-		issuer := conf.Issuers[credType.IssuerIdentifier()]
-		credDeprecated := !credType.DeprecatedSince.IsZero() && credType.DeprecatedSince.Before(now)
-		issuerDeprecated := issuer != nil && !issuer.DeprecatedSince.IsZero() && issuer.DeprecatedSince.Before(now)
-		if credDeprecated || issuerDeprecated {
+		if conf.CredentialTypeDeprecated(attr.Type.CredentialTypeIdentifier()) {
 			seen[attr.Type] = struct{}{}
 			deprecated = append(deprecated, attr.Type)
 		}
@@ -598,8 +590,8 @@ func (dr *DisclosureRequest) AddSingle(attr AttributeTypeIdentifier, value *stri
 
 func NewDisclosureRequest(attrs ...AttributeTypeIdentifier) *DisclosureRequest {
 	request := &DisclosureRequest{
-		BaseRequest: BaseRequest{LDContext: LDContextDisclosureRequest},
-		Labels:      map[int]TranslatedString{},
+		LDContext: LDContextDisclosureRequest,
+		Labels:    map[int]TranslatedString{},
 	}
 	for _, attr := range attrs {
 		request.AddSingle(attr, nil, nil)
@@ -699,7 +691,7 @@ func (cr *CredentialRequest) Info(conf *Configuration, metadataVersion byte, iss
 // the credential type is known, all required attributes are present and no unknown attributes
 // are given.
 func (cr *CredentialRequest) Validate(conf *Configuration) error {
-	credtype := conf.CredentialTypes[cr.CredentialTypeID]
+	credtype := conf.Snapshot().CredentialTypes[cr.CredentialTypeID]
 	if credtype == nil {
 		return &SessionError{ErrorType: ErrorUnknownIdentifier, Err: errors.New("Credential request of unknown credential type")}
 	}
@@ -765,7 +757,7 @@ func (cr *CredentialRequest) AttributeList(
 		return nil, err
 	}
 
-	credtype := conf.CredentialTypes[cr.CredentialTypeID]
+	credtype := conf.Snapshot().CredentialTypes[cr.CredentialTypeID]
 	if !credtype.RevocationSupported() && revocationAttr != nil {
 		return nil, errors.Errorf("cannot specify revocationAttr: credtype %s does not support revocation", cr.CredentialTypeID.String())
 	}
@@ -1018,14 +1010,12 @@ func parseTimestamp(bts []byte) (*Timestamp, error) {
 // NewServiceProviderJwt returns a new ServiceProviderJwt.
 func NewServiceProviderJwt(servername string, dr *DisclosureRequest) *ServiceProviderJwt {
 	return &ServiceProviderJwt{
-		ServerJwt: ServerJwt{
-			ServerName: servername,
-			IssuedAt:   Timestamp(time.Now()),
-			Type:       "verification_request",
-		},
+		ServerName: servername,
+		IssuedAt:   Timestamp(time.Now()),
+		Type:       "verification_request",
 		Request: &ServiceProviderRequest{
-			RequestorBaseRequest: RequestorBaseRequest{ResultJwtValidity: DefaultJwtValidity},
-			Request:              dr,
+			ResultJwtValidity: DefaultJwtValidity,
+			Request:           dr,
 		},
 	}
 }
@@ -1033,14 +1023,12 @@ func NewServiceProviderJwt(servername string, dr *DisclosureRequest) *ServicePro
 // NewSignatureRequestorJwt returns a new SignatureRequestorJwt.
 func NewSignatureRequestorJwt(servername string, sr *SignatureRequest) *SignatureRequestorJwt {
 	return &SignatureRequestorJwt{
-		ServerJwt: ServerJwt{
-			ServerName: servername,
-			IssuedAt:   Timestamp(time.Now()),
-			Type:       "signature_request",
-		},
+		ServerName: servername,
+		IssuedAt:   Timestamp(time.Now()),
+		Type:       "signature_request",
 		Request: &SignatureRequestorRequest{
-			RequestorBaseRequest: RequestorBaseRequest{ResultJwtValidity: DefaultJwtValidity},
-			Request:              sr,
+			ResultJwtValidity: DefaultJwtValidity,
+			Request:           sr,
 		},
 	}
 }
@@ -1048,14 +1036,12 @@ func NewSignatureRequestorJwt(servername string, sr *SignatureRequest) *Signatur
 // NewIdentityProviderJwt returns a new IdentityProviderJwt.
 func NewIdentityProviderJwt(servername string, ir *IssuanceRequest) *IdentityProviderJwt {
 	return &IdentityProviderJwt{
-		ServerJwt: ServerJwt{
-			ServerName: servername,
-			IssuedAt:   Timestamp(time.Now()),
-			Type:       "issue_request",
-		},
+		ServerName: servername,
+		IssuedAt:   Timestamp(time.Now()),
+		Type:       "issue_request",
 		Request: &IdentityProviderRequest{
-			RequestorBaseRequest: RequestorBaseRequest{ResultJwtValidity: DefaultJwtValidity},
-			Request:              ir,
+			ResultJwtValidity: DefaultJwtValidity,
+			Request:           ir,
 		},
 	}
 }

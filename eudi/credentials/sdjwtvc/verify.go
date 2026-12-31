@@ -2,15 +2,15 @@ package sdjwtvc
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"maps"
 	"time"
 
-	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwk"
-	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 	"github.com/privacybydesign/irmago/eudi/credentials/statuslist"
 	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
 	"github.com/privacybydesign/irmago/eudi/scheme"
@@ -22,6 +22,7 @@ import (
 // ============================ SD-JWT VC processing descriptions =====================================
 
 type VerifiedSdJwtVc struct {
+	IssuerIdentifier       string
 	IssuerSignedJwtPayload IssuerSignedJwtPayload
 	Disclosures            []sdjwt.DisclosureContent
 	ProcessedSdJwtPayload  sdjwt.ProcessedPayload
@@ -37,16 +38,6 @@ type VerifiedSdJwtVc struct {
 // coincide at 180s — do not deduplicate them into a shared constant.
 const ClockSkewInSeconds = 180
 
-// timeToUnixOrZero returns 0 if t is the zero time (i.e. the claim was missing),
-// otherwise returns t.Unix(). This prevents time.Time{}.Unix() (-62135596800)
-// from being treated as a real timestamp.
-func timeToUnixOrZero(t time.Time) int64 {
-	if t.IsZero() {
-		return 0
-	}
-	return t.Unix()
-}
-
 // SdJwtVcVerificationContext contains some options and configuration for verifying SD-JWT VCs.
 type SdJwtVcVerificationContext struct {
 	eudi_jwt.X509VerificationContext
@@ -57,6 +48,18 @@ type SdJwtVcVerificationContext struct {
 	// Used to verify both JWT components of an SD-JWT VC (issuer signed jwt and kbjwt).
 	JwtVerifier sdjwt.JwtVerifier
 
+	// VerifyVerifiableCredentialTypeInRequestorInfo does not currently do what
+	// its name says. The VCT-against-requestor check it is named for is
+	// commented out (see the TODO in ProcessAndVerifySdJwtVc, pending SD-JWT VCs
+	// that fit the scheme), and the requestorInfo it produces is discarded.
+	//
+	// What it still does, and what callers are really selecting, is require the
+	// issuer's certificate to carry parseable Yivi attestation-provider
+	// requestor info: when set, decodeJwtAndVerifyFromX5cHeader extracts it and
+	// fails verification if it cannot. That is why the IRMA path sets it and the
+	// OpenID4VCI path does not — a third-party issuer's certificate carries no
+	// such extension. Re-enabling the real check should make this comment
+	// unnecessary rather than need updating.
 	VerifyVerifiableCredentialTypeInRequestorInfo bool
 
 	// ExpectedNonce is the nonce from the OpenID4VP authorization request that the KB-JWT nonce
@@ -142,15 +145,7 @@ func (v *sdJwtVcProcessor) runStatusListCheck(payload *IssuerSignedJwtPayload) e
 	// the timeout-bounded HTTP client used for DID resolution (didweb.NewHTTPClient).
 	// Threading a cancellable context down ~60 ParseAndVerifySdJwtVc call sites
 	// would only buy cancel-on-dismiss.
-	ctx := context.Background()
-	status, err := v.verificationContext.StatusChecker.Check(ctx, *payload.Status.StatusList)
-	if err != nil {
-		return fmt.Errorf("status list check failed: %w", err)
-	}
-	if status != statuslist.StatusValid {
-		return fmt.Errorf("credential status is %s, not valid", status)
-	}
-	return nil
+	return v.verificationContext.StatusChecker.RequireValid(context.Background(), *payload.Status.StatusList)
 }
 
 // ProcessAndVerifySdJwtVc implements chapter 7.1 of the SD-JWT VC specification.
@@ -164,7 +159,7 @@ func (v *sdJwtVcProcessor) ProcessAndVerifySdJwtVc(
 	}
 	rawSdJwtVc := SdJwtVc(rawSdJwtVcSdJwt)
 
-	issuerSignedJwtPayload, requestorInfo, decodedDisclosures, processedSdJwtPayload, err := v.parseAndVerifyIssuerSignedJwt(issuerSignedJwt, disclosures)
+	issuerIdentifier, issuerSignedJwtPayload, requestorInfo, decodedDisclosures, processedSdJwtPayload, err := v.parseAndVerifyIssuerSignedJwt(issuerSignedJwt, disclosures)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +191,7 @@ func (v *sdJwtVcProcessor) ProcessAndVerifySdJwtVc(
 
 	// Valid SD-JWT, optionally with valid key binding JWT, depending on the key binding processor used
 	return &VerifiedSdJwtVc{
+		IssuerIdentifier:       issuerIdentifier,
 		IssuerSignedJwtPayload: *issuerSignedJwtPayload,
 		Disclosures:            decodedDisclosures,
 		KeyBindingJwt:          kbJwtPayload,
@@ -204,71 +200,40 @@ func (v *sdJwtVcProcessor) ProcessAndVerifySdJwtVc(
 	}, nil
 }
 
+// parseAndVerifyIssuerSignedJwt parses and verifies the issuer signed JWT of an SD-JWT VC, including signature verification, time field validation, and disclosure processing.
+// It returns the issuer string, signed payload, requestor info, decoded disclosures, processed SD-JWT payload, and any error encountered.
 func (v *sdJwtVcProcessor) parseAndVerifyIssuerSignedJwt(signedJwt sdjwt.IssuerSignedJwt, disclosures []sdjwt.EncodedDisclosure) (
+	string,
 	*IssuerSignedJwtPayload,
 	*scheme.AttestationProviderRequestor,
 	[]sdjwt.DisclosureContent,
 	*sdjwt.ProcessedPayload,
 	error,
 ) {
-	token, requestorInfo, err := v.decodeJwtAndVerifyFromX5cHeader([]byte(signedJwt))
+	issuerIdentifier := ""
+
+	token, cert, requestorInfo, err := v.decodeJwtAndVerifyFromX5cHeader([]byte(signedJwt))
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return issuerIdentifier, nil, nil, nil, nil, err
 	}
 
-	var vct string
-	err = token.Get(VerifiableCredentialTypeKey, &vct)
+	vct, err := jwt.Get[string](token, VerifiableCredentialTypeKey)
 	if err != nil {
-		return nil, nil, nil, nil, errors.New("missing vct field")
+		return issuerIdentifier, nil, nil, nil, nil, errors.New("missing vct field")
 	}
 
-	// Get optional fields
-	sub, _ := token.Subject()
-	exp, expPresent := token.Expiration()
-	iat, iatPresent := token.IssuedAt()
-	nbf, nbfPresent := token.NotBefore()
+	registered, err := sdjwt.ExtractRegisteredClaims(token)
+	if err != nil {
+		return issuerIdentifier, nil, nil, nil, nil, err
+	}
 	iss, issPresent := token.Issuer()
-
-	if !issPresent {
-		return nil, nil, nil, nil, errors.New("missing iss field")
-	}
-
-	// Check if the hashing algorithm was specified and supported, or use SHA-256 as default if the claim is not present
-	sdAlg := iana.SHA256
-	if token.Has(sdjwt.SdAlgKey) {
-		if h := getOptional[string](token, sdjwt.SdAlgKey); iana.IsSupportedHashingAlgorithm(iana.HashingAlgorithm(h)) {
-			sdAlg = iana.HashingAlgorithm(h)
-		} else {
-			return nil, nil, nil, nil, fmt.Errorf("unsupported _sd_alg: %s", h)
-		}
-	}
-
-	var sdRaw, cnfRaw any
-
-	var sd []sdjwt.HashedDisclosure
-	err = token.Get(sdjwt.SdKey, &sdRaw)
-	if err == nil {
-		sd, err = sdjwt.ParseSdField(sdRaw)
-		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("failed to parse sd field: %v", err)
-		}
-	}
-
-	var cnf *sdjwt.CnfField
-	err = token.Get(sdjwt.ConfirmationKey, &cnfRaw)
-	if err == nil {
-		cnf, err = sdjwt.ParseConfirmField(cnfRaw)
-		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("failed to parse cnf field: %v", err)
-		}
-	}
 
 	// Optional Token Status List reference (draft-ietf-oauth-status-list-15 §5.1).
 	var status *statuslist.StatusClaim
-	if token.Has(StatusKey) {
+	if token.Has(statuslist.StatusClaimKey) {
 		status, err = parseStatusClaim(token)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("failed to parse status claim: %v", err)
+			return issuerIdentifier, nil, nil, nil, nil, fmt.Errorf("failed to parse status claim: %v", err)
 		}
 	}
 
@@ -276,47 +241,49 @@ func (v *sdJwtVcProcessor) parseAndVerifyIssuerSignedJwt(signedJwt sdjwt.IssuerS
 	// Get structured SD-JWT claims, which we can check for embedded disclosure digests
 	issuerSignedJwtClaims, err := sdjwt.ExtractClaimsAndDisclosureDigestsFromToken(token)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("failed to extract claims from token: %v", err)
+		return issuerIdentifier, nil, nil, nil, nil, fmt.Errorf("failed to extract claims from token: %v", err)
 	}
+	signedClaims := maps.Clone(issuerSignedJwtClaims)
 
-	// Construct payload — use 0 for missing time claims instead of time.Time{}.Unix()
 	payload := &IssuerSignedJwtPayload{
-		RegisteredClaims: sdjwt.RegisteredClaims{
-			Subject: sub,
-			Issuer:  iss,
-			Sd:      sd,
-			SdAlg:   iana.HashingAlgorithm(sdAlg),
-			Confirm: cnf,
-		},
+		RegisteredClaims:         *registered,
 		VerifiableCredentialType: vct,
 		Status:                   status,
 	}
 
-	if expPresent {
-		expInt := timeToUnixOrZero(exp)
-		payload.Expiry = &expInt
+	if cert == nil {
+		if !issPresent {
+			return issuerIdentifier, nil, nil, nil, nil, errors.New("missing iss: issuer cannot be determined without an x5c header")
+		}
+		issuerIdentifier = iss
+	} else {
+		if issPresent {
+			// An x5c-authenticated issuer must not be able to claim an arbitrary identity
+			if err := utils.VerifyCertificateUri(cert, iss); err != nil {
+				return issuerIdentifier, nil, nil, nil, nil, fmt.Errorf("iss %q is not a SAN of the issuer certificate: %w", iss, err)
+			}
+			issuerIdentifier = iss
+		} else if issuerIdentity, err := utils.ObtainIssuerFromCert(cert); err != nil {
+			return issuerIdentifier, nil, nil, nil, nil, fmt.Errorf("failed to obtain issuer URL from certificate: %v", err)
+		} else {
+			issuerIdentifier = issuerIdentity
+		}
 	}
 
-	if iatPresent {
-		iatInt := timeToUnixOrZero(iat)
-		payload.IssuedAt = &iatInt
-	}
-
-	if nbfPresent {
-		nbfInt := timeToUnixOrZero(nbf)
-		payload.NotBefore = &nbfInt
-	}
-
-	// Verify times
-	err = v.verifyTimeFields(payload)
-	if err != nil {
-		return nil, nil, nil, nil, err
+	if err := payload.VerifyTimes(v.verificationContext.Clock.Now(), ClockSkewInSeconds*time.Second); err != nil {
+		return issuerIdentifier, nil, nil, nil, nil, err
 	}
 
 	// Parse and verify disclosures
 	processedSdJwtPayload, decodedDisclosures, err := sdjwt.VerifyAndProcessDisclosures(payload.SdAlg, &issuerSignedJwtClaims, disclosures)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return issuerIdentifier, nil, nil, nil, nil, err
+	}
+	for _, key := range nonDisclosableClaims {
+		_, signed := signedClaims[key]
+		if _, present := processedSdJwtPayload[key]; present && !signed {
+			return issuerIdentifier, nil, nil, nil, nil, fmt.Errorf("claim %q is selectively disclosable, which an SD-JWT VC does not allow", key)
+		}
 	}
 
 	// Convert pointer to disclosures to values for return  (TODO: optimize to avoid this copy?)
@@ -325,96 +292,46 @@ func (v *sdJwtVcProcessor) parseAndVerifyIssuerSignedJwt(signedJwt sdjwt.IssuerS
 		decodedDisclosuresValues[i] = *discPtr
 	}
 
-	return payload, requestorInfo, decodedDisclosuresValues, &processedSdJwtPayload, nil
+	return issuerIdentifier, payload, requestorInfo, decodedDisclosuresValues, &processedSdJwtPayload, nil
 }
 
-func (v *sdJwtVcProcessor) verifyTimeFields(issuerSignedJwtPayload *IssuerSignedJwtPayload) error {
-	now := v.verificationContext.Clock.Now().Unix()
-	minSkewNow := now - ClockSkewInSeconds
-	maxSkewNow := now + ClockSkewInSeconds
-
-	iat := issuerSignedJwtPayload.IssuedAt
-	exp := issuerSignedJwtPayload.Expiry
-	nbf := issuerSignedJwtPayload.NotBefore
-
-	if nbf != nil && maxSkewNow < *nbf {
-		return fmt.Errorf("verification before nbf: now: %v + skew: %v < nbf: %v", now, ClockSkewInSeconds, *nbf)
-	}
-
-	if iat != nil && maxSkewNow < *iat {
-		return fmt.Errorf("verification before issued at: %v + skew: %v < %v", now, ClockSkewInSeconds, *iat)
-	}
-
-	if exp != nil && minSkewNow > *exp {
-		return fmt.Errorf("verification after expiry of issuer signed jwt: %v - skew: %v > %v", now, ClockSkewInSeconds, *exp)
-	}
-
-	return nil
+// nonDisclosableClaims are the claims SD-JWT VC keeps out of the Disclosures
+// (draft-ietf-oauth-sd-jwt-vc-13 §3.2.2.2), so a Holder and a Verifier always
+// see, and check, them.
+var nonDisclosableClaims = []string{
+	jwt.IssuerKey,
+	jwt.NotBeforeKey,
+	jwt.ExpirationKey,
+	sdjwt.ConfirmationKey,
+	VerifiableCredentialTypeKey,
+	VerifiableCredentialTypeIntegrityKey,
+	statuslist.StatusClaimKey,
 }
 
-// parseStatusClaim reads the `status` claim from a verified jwt.Token
-// into the structured form expected by the Token Status List
-// pipeline. Only the `status_list` member is parsed in v1; other
-// sibling members defined by future specs are silently ignored.
+// parseStatusClaim reads the `status` claim from a verified jwt.Token, with
+// the parser SD-JWT-secured VCDM uses too. A status claim without a
+// `status_list` member is a well-formed extension point and names no list.
 func parseStatusClaim(token jwt.Token) (*statuslist.StatusClaim, error) {
-	var raw map[string]any
-	if err := token.Get(StatusKey, &raw); err != nil {
-		return nil, fmt.Errorf("status claim is not an object: %v", err)
+	raw, err := jwt.Get[any](token, statuslist.StatusClaimKey)
+	if err != nil {
+		return nil, err
 	}
-	slRaw, ok := raw["status_list"]
-	if !ok {
-		// status object present without a status_list member is a
-		// well-formed extension point; treat as "no status list
-		// reference on this credential".
-		return &statuslist.StatusClaim{}, nil
+	ref, err := statuslist.ParseStatusClaim(raw)
+	if err != nil {
+		return nil, err
 	}
-	slMap, ok := slRaw.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("status_list is not an object: %T", slRaw)
-	}
-	idxRaw, ok := slMap["idx"]
-	if !ok {
-		return nil, fmt.Errorf("status_list.idx missing")
-	}
-	uriRaw, ok := slMap["uri"]
-	if !ok {
-		return nil, fmt.Errorf("status_list.uri missing")
-	}
-	uri, ok := uriRaw.(string)
-	if !ok {
-		return nil, fmt.Errorf("status_list.uri is not a string: %T", uriRaw)
-	}
-	var idx uint64
-	switch n := idxRaw.(type) {
-	case float64:
-		if n < 0 {
-			return nil, fmt.Errorf("status_list.idx is negative: %v", n)
-		}
-		idx = uint64(n)
-	case int:
-		if n < 0 {
-			return nil, fmt.Errorf("status_list.idx is negative: %v", n)
-		}
-		idx = uint64(n)
-	case int64:
-		if n < 0 {
-			return nil, fmt.Errorf("status_list.idx is negative: %v", n)
-		}
-		idx = uint64(n)
-	case uint64:
-		idx = n
-	default:
-		return nil, fmt.Errorf("status_list.idx is not a number: %T", idxRaw)
-	}
-	return &statuslist.StatusClaim{StatusList: &statuslist.Reference{Index: idx, URI: uri}}, nil
+	return &statuslist.StatusClaim{StatusList: ref}, nil
 }
 
 // Decode the JWT into a token, verify the signature with the X.509 certificate in the header and verify the certificate is trusted (both against root/intermediate certs and CRLs).
-// Function returns the token and the requestor info from the certificate.
+// Function returns the token, certificate and the requestor info read from the certificate.
 func (v *sdJwtVcProcessor) decodeJwtAndVerifyFromX5cHeader(
 	signedJwt []byte,
-) (jwt.Token, *scheme.AttestationProviderRequestor, error) {
-	keyProvider := eudi_jwt.NewJwtKeyProvider([]string{SdJwtVcTyp, SdJwtVcTyp_Legacy}, v.allowInsecureDidWeb)
+) (jwt.Token, *x509.Certificate, *scheme.AttestationProviderRequestor, error) {
+	// Only `dc+sd-jwt` is an IETF SD-JWT VC: `vc+sd-jwt` — the pre-2024 media
+	// type — now denotes an SD-JWT-secured W3C VCDM credential and is handled
+	// by eudi/credentials/vcdmsdjwt (#678/#683).
+	keyProvider := eudi_jwt.NewJwtKeyProvider([]string{SdJwtVcTyp}, v.allowInsecureDidWeb)
 
 	// Create a context for the verification where we can retrieve the requestor info back
 	token, err := jwt.Parse(signedJwt,
@@ -424,54 +341,50 @@ func (v *sdJwtVcProcessor) decodeJwtAndVerifyFromX5cHeader(
 		jwt.WithVerify(true),
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to parse JWT: %v", err)
+		return nil, nil, nil, fmt.Errorf("failed to parse JWT: %v", err)
 	}
 
 	// If the key provider used was a X509KeyProvider, we can get the certificate and verify it against the trusted roots/intermediates and CRLs.
 	if x509KeyProvider, ok := keyProvider.InnerKeyProvider.(*eudi_jwt.X509KeyProvider); ok {
-		cert := x509KeyProvider.GetCert()
-		err = eudi_jwt.VerifyCertificate(v.verificationContext.X509VerificationContext, cert, nil)
+		leafCert := x509KeyProvider.GetLeafCert()
+		chain, err := x509KeyProvider.GetChain()
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to verify certificate: %v", err)
+			return nil, nil, nil, fmt.Errorf("failed to get certificate chain from provider: %v", err)
+		}
+
+		err = eudi_jwt.VerifyCertificateChain(v.verificationContext, chain, nil)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to verify certificate: %v", err)
 		}
 
 		// Verify the SD-JWT against the credentials the issuer is authorized to issue
 		// TODO: temporarily disable verification of the VCT against what is allowed in the requestor certificate
 		// until we can issue SD-JWT VCs that fit our scheme
 		if v.verificationContext.VerifyVerifiableCredentialTypeInRequestorInfo {
-			requestorInfo, err := utils.GetRequestorInfoFromCertificate[scheme.AttestationProviderRequestor](cert)
+			requestorInfo, err := utils.GetRequestorInfoFromCertificate[scheme.AttestationProviderRequestor](leafCert)
 			if err != nil {
-				return nil, nil, fmt.Errorf("failed to get requestor info from certificate: %v", err)
+				return nil, nil, nil, fmt.Errorf("failed to get requestor info from certificate: %v", err)
 			}
-			return token, requestorInfo, nil
+			return token, leafCert, requestorInfo, nil
 		}
+
+		return token, leafCert, nil, nil
 	}
 
-	return token, nil, nil
+	return token, nil, nil, nil
 }
 
 func CheckKeyBindingConfirmationUniqueness(verifiedSdJwtVcs []*VerifiedSdJwtVc) error {
-	for _, verifiedSdJwtVc := range verifiedSdJwtVcs {
-		cnf := verifiedSdJwtVc.IssuerSignedJwtPayload.Confirm
-		if cnf == nil {
-			continue
-		}
-
-		duplicateCryptographicKey := slices.ContainsFunc(verifiedSdJwtVcs, func(otherSdJwtVc *VerifiedSdJwtVc) bool {
-			return otherSdJwtVc != verifiedSdJwtVc &&
-				otherSdJwtVc.IssuerSignedJwtPayload.Confirm != nil &&
-				((cnf.Jwk != nil && otherSdJwtVc.IssuerSignedJwtPayload.Confirm.Jwk != nil && jwk.Equal(*otherSdJwtVc.IssuerSignedJwtPayload.Confirm.Jwk, *cnf.Jwk)) ||
-					(cnf.Kid != nil && otherSdJwtVc.IssuerSignedJwtPayload.Confirm.Kid != nil && *otherSdJwtVc.IssuerSignedJwtPayload.Confirm.Kid == *cnf.Kid))
-		})
-
-		if duplicateCryptographicKey {
-			return fmt.Errorf(
-				"duplicate cryptographic key binding confirmation found for SD-JWT with vct %q",
-				verifiedSdJwtVc.IssuerSignedJwtPayload.VerifiableCredentialType,
-			)
-		}
+	cnfs := make([]*sdjwt.CnfField, len(verifiedSdJwtVcs))
+	for i, vc := range verifiedSdJwtVcs {
+		cnfs[i] = vc.IssuerSignedJwtPayload.Confirm
 	}
-
+	if i := sdjwt.DuplicateConfirmation(cnfs); i >= 0 {
+		return fmt.Errorf(
+			"duplicate cryptographic key binding confirmation found for SD-JWT with vct %q",
+			verifiedSdJwtVcs[i].IssuerSignedJwtPayload.VerifiableCredentialType,
+		)
+	}
 	return nil
 }
 
@@ -547,7 +460,9 @@ func (v *verifierKeyBindingProcessor) parseAndVerifyKeyBindingJwt(
 	var sigAlg jwa.SignatureAlgorithm
 	if alg, ok := header["alg"]; ok {
 		if algStr, ok := alg.(string); ok {
-			s, found := jwa.LookupSignatureAlgorithm(algStr)
+			// The accepted set is shared with the rest of JWT verification; see
+			// eudi_jwt.SupportedSignatureAlgorithms.
+			s, found := eudi_jwt.LookupSupportedSignatureAlgorithm(algStr)
 			if !found {
 				return nil, fmt.Errorf("unsupported signing algorithm in kbjwt header: %s", algStr)
 			}
@@ -566,7 +481,7 @@ func (v *verifierKeyBindingProcessor) parseAndVerifyKeyBindingJwt(
 		return nil, fmt.Errorf("invalid kbjwt signature: %v (holder key: %v)", err, holderKey)
 	}
 
-	if typ := header["typ"]; typ != sdjwt.KbJwtTyp {
+	if typ := header["typ"]; !eudi_jwt.TypMatches(typ, sdjwt.KbJwtTyp) {
 		return nil, fmt.Errorf(
 			"key binding jwt header is expected to have 'typ' of '%s', but has %s (header: %v)",
 			sdjwt.KbJwtTyp,
@@ -644,15 +559,4 @@ func (p *holderVerifierKeyBindingProcessor) ProcessAndVerifyKeyBindingJwt(kbjwt 
 // ParseAndVerifySdJwtVc is used to verify an SD-JWT VC using the verification options passed via the context parameter.
 func (v *HolderVerificationProcessor) ParseAndVerifySdJwtVc(sdjwtvc SdJwtVcKb) (*VerifiedSdJwtVc, error) {
 	return v.sdJwtVcProcessor.ProcessAndVerifySdJwtVc(sdjwtvc, &holderVerifierKeyBindingProcessor{})
-}
-
-// ====== Utils ======
-
-func getOptional[T any](token jwt.Token, key string) T {
-	var value T
-	err := token.Get(key, &value)
-	if err != nil {
-		return *new(T)
-	}
-	return value
 }

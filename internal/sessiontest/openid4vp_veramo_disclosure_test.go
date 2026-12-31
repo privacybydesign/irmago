@@ -8,13 +8,13 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/privacybydesign/irmago/client"
 	"github.com/privacybydesign/irmago/common/clientmodels"
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc"
 	"github.com/privacybydesign/irmago/internal/testkeyshare"
 	"github.com/privacybydesign/irmago/irma"
-	"github.com/privacybydesign/irmago/irma/irmaclient"
 	"github.com/privacybydesign/irmago/testdata"
 	"github.com/stretchr/testify/require"
 )
@@ -111,7 +111,7 @@ func testIssueViaOpenID4VCIAndDiscloseViaOpenID4VP(t *testing.T) {
 
 	// Step 3: Start an OpenID4VP session in the client using the verifier's request URI.
 	sessionReq, err := json.Marshal(client.SessionRequestData{
-		Qr:       irma.Qr{URL: veramoSession.RequestUri},
+		URL:      veramoSession.RequestUri,
 		Protocol: clientmodels.Protocol_OpenID4VP,
 	})
 	require.NoError(t, err)
@@ -121,6 +121,12 @@ func testIssueViaOpenID4VCIAndDiscloseViaOpenID4VP(t *testing.T) {
 	requireSessionState(t, session, 2, clientmodels.Type_Disclosure, clientmodels.Status_RequestPermission)
 
 	// Step 4: Verify the disclosure plan and grant permission.
+	//
+	// Beyond name and attributes, the screen shows the issuer as verified (its
+	// x5c chain checked out at issuance), the format, the issuer logo the test
+	// issuer publishes inline, the issuance date, and that this credential has
+	// no status list, so revocation is neither supported nor flagged. The test
+	// issuer mints no exp for this credential, so the screen shows no expiry.
 	requireDisclosurePlan(t, session.DisclosurePlan, expectedDisclosurePlan{
 		Choices: []expectedPickOneChoice{
 			{
@@ -141,6 +147,13 @@ func testIssueViaOpenID4VCIAndDiscloseViaOpenID4VP(t *testing.T) {
 								Value:       strVal("test@example.com"),
 							},
 						},
+						IssuerVerified:      new(true),
+						Format:              new(clientmodels.Format_SdJwtVc),
+						HasIssuerImage:      new(true),
+						HasIssuanceDate:     new(true),
+						HasExpiryDate:       new(false),
+						Revoked:             new(false),
+						RevocationSupported: new(false),
 					},
 				},
 			},
@@ -241,7 +254,7 @@ func testPayloadOnlyClaimAcrossLifecycle(t *testing.T) {
 	requireSessionState(t, session, session.Id, clientmodels.Type_Issuance, clientmodels.Status_Success)
 
 	// Surface "GetCredentials": stored credential.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 	stored := findCredentialByName(t, creds, "Student Card Credential (SD-JWT)")
 	require.NotNil(t, stored, "issued StudentCardCredential should appear in GetCredentials")
@@ -2087,6 +2100,7 @@ func testMultipleCredentialsForSameQuery(t *testing.T) {
 	requireDisclosurePlan(t, plan, expectedDisclosurePlan{
 		Choices: []expectedPickOneChoice{
 			{
+				Multiple: true,
 				Owned: []expectedPlanCredential{
 					{
 						CredentialId: "https://localhost:8443/vct/email",
@@ -2118,7 +2132,6 @@ func testMultipleCredentialsForSameQuery(t *testing.T) {
 	})
 
 	pickOne := plan.DisclosureChoicesOverview[0]
-	require.True(t, pickOne.Multiple, "multiple flag should be true in the disclosure plan")
 
 	// Select BOTH bundles (this is the key difference from single-select).
 	var selectedCreds []clientmodels.SelectedCredential
@@ -2753,12 +2766,12 @@ func testEudiVerifierRequestingVeramoCredentialFails(t *testing.T) {
 		]
 	}`)
 
-	verifierSession, err := irmaclient.StartTestSessionAtEudiVerifier(
+	verifierSession, err := StartTestSessionAtEudiVerifier(
 		testdata.OpenID4VP_DirectPost_Host, authRequest)
 	require.NoError(t, err)
 
 	sessionReq, err := json.Marshal(client.SessionRequestData{
-		Qr:       irma.Qr{URL: verifierSession.SessionLink},
+		URL:      verifierSession.SessionLink,
 		Protocol: clientmodels.Protocol_OpenID4VP,
 	})
 	require.NoError(t, err)
@@ -4515,7 +4528,29 @@ func createVeramoVerifierDcqlSessionWithQuery(t *testing.T, dcqlQuery string) ve
 	return result
 }
 
+// veramoVerifierProcessingStatus is the status the veramo verifier (v1.6.4+)
+// reports while it is still validating a vp_token. It answers the wallet before
+// it processes the response, so the result is only there once it reports
+// RESPONSE_RECEIVED.
+const veramoVerifierProcessingStatus = "RESPONSE_PROCESSING"
+
+// checkVeramoVerifierOfferStatus returns the verifier session status, waiting
+// (up to 10s) for the verifier to finish processing a received response.
 func checkVeramoVerifierOfferStatus(t *testing.T, state string) veramoCheckResult {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		result := getVeramoVerifierOfferStatus(t, state)
+		if result.Status != veramoVerifierProcessingStatus {
+			return result
+		}
+		require.True(t, time.Now().Before(deadline), "veramo verifier still processing the response after 10s")
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func getVeramoVerifierOfferStatus(t *testing.T, state string) veramoCheckResult {
 	t.Helper()
 
 	checkURL := fmt.Sprintf("%s/%s/api/check-offer/%s", veramoVerifierBaseURL, veramoVerifierName, state)
@@ -4571,17 +4606,41 @@ type expectedCredentialDescriptor struct {
 
 // expectedPickOneChoice describes one DisclosurePickOne entry.
 type expectedPickOneChoice struct {
-	Optional   bool
+	Optional bool
+	// Multiple is the DCQL "multiple" flag: the user may pick more than one
+	// bundle. Asserted always, since a plan that lets the user hand over every
+	// matching credential where the verifier asked for one is a real fault.
+	Multiple   bool
 	Owned      []expectedPlanCredential
 	Obtainable []expectedCredentialDescriptor
 }
 
 // expectedPlanCredential describes an expected owned credential instance.
+//
+// The first four fields are always asserted. The rest are opt-in, nil skips
+// them: they are what the permission screen shows next to the name and the
+// attributes, and most tests are not about them.
 type expectedPlanCredential struct {
 	CredentialId string
 	Name         string
 	IssuerName   string
 	Attributes   []expectedAttr
+
+	// IssuerVerified is the trust the screen shows for the issuer: whether the
+	// credential's signature and chain verified against a trust anchor.
+	IssuerVerified *bool
+	Format         *clientmodels.CredentialFormat
+	// HasImage and HasIssuerImage assert presence only; the bytes come from the
+	// issuer's metadata and are not a wallet property.
+	HasImage       *bool
+	HasIssuerImage *bool
+	// HasIssuanceDate and HasExpiryDate assert the dates are set, or not. An
+	// SD-JWT without exp is a credential that never expires, and the screen must
+	// show no expiry rather than an invented one.
+	HasIssuanceDate     *bool
+	HasExpiryDate       *bool
+	Revoked             *bool
+	RevocationSupported *bool
 }
 
 // requireDisclosurePlan asserts the complete structure of a disclosure plan:
@@ -4650,6 +4709,8 @@ func requireDisclosurePlan(t testingT, plan *clientmodels.DisclosurePlan, expect
 		pickOne := plan.DisclosureChoicesOverview[i]
 		require.Equal(t, expChoice.Optional, pickOne.Optional,
 			"choice %d Optional mismatch", i)
+		require.Equal(t, expChoice.Multiple, pickOne.Multiple,
+			"choice %d Multiple mismatch", i)
 
 		// --- Owned options ---
 		// Flatten all bundle credentials and check against the flat expected
@@ -4687,6 +4748,7 @@ func requireDisclosurePlan(t testingT, plan *clientmodels.DisclosurePlan, expect
 			if len(expOwned.Attributes) > 0 {
 				requireAttrsInOrder(t, matched.Attributes, expOwned.Attributes...)
 			}
+			requirePlanCredentialDetails(t, matched, expOwned, fmt.Sprintf("choice %d owned %d", i, j))
 		}
 
 		// --- Obtainable options ---
@@ -4698,6 +4760,52 @@ func requireDisclosurePlan(t testingT, plan *clientmodels.DisclosurePlan, expect
 				fmt.Sprintf("choice %d obtainable %d", i, j))
 		}
 	}
+}
+
+// requirePlanCredentialDetails checks the opt-in fields of an owned option: what
+// the permission screen shows beside the name and the attributes.
+func requirePlanCredentialDetails(
+	t testingT,
+	actual *clientmodels.SelectableCredentialInstance,
+	expected expectedPlanCredential,
+	context string,
+) {
+	t.Helper()
+	if expected.IssuerVerified != nil {
+		require.Equal(t, *expected.IssuerVerified, actual.Issuer.Verified,
+			"%s: issuer verified mismatch", context)
+	}
+	if expected.Format != nil {
+		require.Equal(t, *expected.Format, actual.Format, "%s: format mismatch", context)
+	}
+	if expected.HasImage != nil {
+		requireImagePresence(t, actual.Image, *expected.HasImage, context+": credential image")
+	}
+	if expected.HasIssuerImage != nil {
+		requireImagePresence(t, actual.Issuer.Image, *expected.HasIssuerImage, context+": issuer image")
+	}
+	if expected.HasIssuanceDate != nil {
+		requireDatePresence(t, actual.IssuanceDate, *expected.HasIssuanceDate, context+": issuance date")
+	}
+	if expected.HasExpiryDate != nil {
+		requireDatePresence(t, actual.ExpiryDate, *expected.HasExpiryDate, context+": expiry date")
+	}
+	if expected.Revoked != nil {
+		require.Equal(t, *expected.Revoked, actual.Revoked, "%s: revoked mismatch", context)
+	}
+	if expected.RevocationSupported != nil {
+		require.Equal(t, *expected.RevocationSupported, actual.RevocationSupported,
+			"%s: revocation supported mismatch", context)
+	}
+}
+
+func requireDatePresence(t testingT, date *int64, present bool, context string) {
+	t.Helper()
+	if present {
+		require.NotNil(t, date, "%s missing", context)
+		return
+	}
+	require.Nil(t, date, "%s unexpectedly set", context)
 }
 
 // requireCredentialDescriptor asserts a CredentialDescriptor matches expectations.
@@ -4884,7 +4992,7 @@ func findCredentialByName(t *testing.T, creds []*clientmodels.Credential, expect
 // found by display name. Pass expected=nil for unlimited (batch-of-1), or a *uint for finite counts.
 func requireBatchRemaining(t *testing.T, c *client.Client, credName string, expected *uint) {
 	t.Helper()
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 	cred := findCredentialByName(t, creds, credName)
 	require.NotNil(t, cred, "credential %q not found", credName)
@@ -4905,7 +5013,7 @@ func startOpenID4VPDisclosureSession(t *testing.T, c *client.Client, sessionId i
 	t.Helper()
 
 	sessionReq, err := json.Marshal(client.SessionRequestData{
-		Qr:       irma.Qr{URL: requestUri},
+		URL:      requestUri,
 		Protocol: clientmodels.Protocol_OpenID4VP,
 	})
 	require.NoError(t, err)

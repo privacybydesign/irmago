@@ -1,6 +1,7 @@
 package sessiontest
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ func testSessionHandlerForOpenID4VCIPreAuth(t *testing.T) {
 	t.Run("grants permission and exchanges token", testOpenID4VCIPreAuthFlowGrantsPermissionAndExchangesToken)
 	t.Run("denies permission after grant", testOpenID4VCIPreAuthFlowDeniesPermission)
 	t.Run("with tx_code grants permission and exchanges token", testOpenID4VCIPreAuthFlowWithTxCode)
+	t.Run("tx_code known at the start is not asked for", testOpenID4VCIPreAuthFlowWithKnownTxCode)
 	t.Run("wrong tx_code can be retried", testOpenID4VCIPreAuthFlowWrongTxCodeRetry)
 	t.Run("tx_code retries are exhausted after max attempts", testOpenID4VCIPreAuthFlowTxCodeRetriesExhausted)
 	t.Run("user can cancel mid-tx_code-retry", testOpenID4VCIPreAuthFlowCancelMidTxCodeRetry)
@@ -109,7 +111,7 @@ func testOpenID4VCIPreAuthFlowGrantsPermissionAndExchangesToken(t *testing.T) {
 		"server should have issued the credential via pre-authorized code flow")
 
 	// Verify the credential appears in GetCredentials with correct attribute metadata.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "Test Credential (SD-JWT)")
@@ -199,7 +201,7 @@ func testOpenID4VCIPreAuthFlowWithTxCode(t *testing.T) {
 	require.Equal(t, "CREDENTIAL_ISSUED", status)
 
 	// Verify the credential appears in GetCredentials with correct attribute metadata.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "Test Credential (SD-JWT)")
@@ -222,6 +224,31 @@ func testOpenID4VCIPreAuthFlowWithTxCode(t *testing.T) {
 			Value:       strVal("txcode@example.com"),
 		},
 	)
+}
+
+func testOpenID4VCIPreAuthFlowWithKnownTxCode(t *testing.T) {
+	c, sessionHandler := createClientWithoutKeyshareEnrollment(t, nil)
+	defer c.Close()
+
+	offer := createPreAuthOfferWithTxCode(t)
+
+	sessionReq, err := json.Marshal(client.SessionRequestData{
+		URL:                   offer.URI,
+		Protocol:              clientmodels.Protocol_OpenID4VCI,
+		OpenID4VCIRedirectUri: openid4vciRedirectURI,
+		TransactionCode:       offer.TxCode,
+	})
+	require.NoError(t, err)
+	c.NewSession(1, string(sessionReq))
+
+	session := awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, 1, clientmodels.Type_Issuance, clientmodels.Status_RequestPermission)
+	require.NotEmpty(t, session.Requestor.Name)
+
+	grantPermission(t, c, session.Id)
+	session = awaitSessionState(t, sessionHandler)
+	requireSessionState(t, session, 1, clientmodels.Type_Issuance, clientmodels.Status_Success)
+	require.Equal(t, "CREDENTIAL_ISSUED", checkOfferStatus(t, preAuthIssuerURL, preAuthAdminToken, offer.ID))
 }
 
 func testOpenID4VCIPreAuthFlowWrongTxCodeRetry(t *testing.T) {
@@ -496,7 +523,7 @@ func testOpenID4VCIPreAuthFlowNestedClaims(t *testing.T) {
 	}`)
 
 	// Verify the credential appears in GetCredentials with correct attributes.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "House Possession Credential (SD-JWT)")
@@ -557,7 +584,7 @@ func testOpenID4VCIPreAuthFlowMultipleCredentialTypes(t *testing.T) {
 		}
 	}`)
 
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	// Verify EmailCredential attributes.
@@ -640,7 +667,7 @@ func testOpenID4VCIPreAuthFlowArrayClaims(t *testing.T) {
 		"courses": ["Algorithms", "Databases", "Security"]
 	}`)
 
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "Student Card Credential (SD-JWT)")
@@ -692,7 +719,7 @@ func testOpenID4VCIPreAuthFlowMixedSdNonSd(t *testing.T) {
 		"membership_type": "gold"
 	}`)
 
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "Membership Credential (SD-JWT)")
@@ -741,7 +768,7 @@ func testOpenID4VCIPreAuthFlowEduIdCredential(t *testing.T) {
 		"is_library-walk-in": false
 	}`)
 
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "eduID")
@@ -990,7 +1017,7 @@ func testOpenID4VCIPreAuthFlowDeeplyNestedCredential(t *testing.T) {
 	requireSessionState(t, session, 1, clientmodels.Type_Issuance, clientmodels.Status_Success)
 
 	// Verify the credential appears in GetCredentials.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "Organization Credential (SD-JWT)")
@@ -1145,7 +1172,7 @@ func testOpenID4VCIPreAuthFlowCredentialDeletion(t *testing.T) {
 	requireSessionState(t, session, 1, clientmodels.Type_Issuance, clientmodels.Status_Success)
 
 	// Verify the credential was issued.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "Test Credential (SD-JWT)")
@@ -1157,7 +1184,7 @@ func testOpenID4VCIPreAuthFlowCredentialDeletion(t *testing.T) {
 	require.NoError(t, c.RemoveCredentialsByHash(cred.CredentialInstanceIds))
 
 	// Verify the specific credential is gone by checking no credential has the deleted hash.
-	creds, err = c.GetCredentials()
+	creds, _, err = c.GetCredentials()
 	require.NoError(t, err)
 	for _, c := range creds {
 		require.NotEqual(t, deletedHash, c.Hash, "deleted credential (hash %s) should no longer appear in GetCredentials", deletedHash)
@@ -1331,7 +1358,7 @@ func testOpenID4VCIAuthCodeFlowGrantsPermissionAndExchangesToken(t *testing.T) {
 		"server should have issued the credential via authorization code flow")
 
 	// Verify the credential appears in GetCredentials with correct attribute metadata.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "Test Credential (SD-JWT)")
@@ -1528,7 +1555,7 @@ func testOpenID4VCIAuthCodeFlowNestedClaims(t *testing.T) {
 	}`)
 
 	// Verify the credential appears in GetCredentials with correct attributes.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 
 	cred := findCredentialByName(t, creds, "House Possession Credential (SD-JWT)")
@@ -1669,7 +1696,7 @@ func testDutchOpenID4VCIIssuanceAndDataTab(t *testing.T) {
 
 	// Data tab: the stored EUDI credential resolves through the Dutch
 	// metadata displays, and the issuer logo still shows.
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 	cred := findCredentialByName(t, creds, "E-mail Credential (SD-JWT)")
 	require.NotNil(t, cred, "expected the issued credential under its Dutch name")
@@ -1696,7 +1723,7 @@ func testOpenID4VCILocaleSwitchDataTabAndLogs(t *testing.T) {
 		"domain": "example.com"
 	}`)
 
-	creds, err := c.GetCredentials()
+	creds, _, err := c.GetCredentials()
 	require.NoError(t, err)
 	cred := findCredentialByName(t, creds, "Email Credential (SD-JWT)")
 	require.NotNil(t, cred)
@@ -1710,7 +1737,7 @@ func testOpenID4VCILocaleSwitchDataTabAndLogs(t *testing.T) {
 	// Switch to Dutch: the next pull resolves through the Dutch displays.
 	c.SetLocale("nl")
 
-	creds, err = c.GetCredentials()
+	creds, _, err = c.GetCredentials()
 	require.NoError(t, err)
 	require.Nil(t, findCredentialByName(t, creds, "Email Credential (SD-JWT)"),
 		"the English name must no longer appear after the locale switch")
@@ -1747,7 +1774,7 @@ func testOpenID4VCILocaleSwitchDataTabAndLogs(t *testing.T) {
 	// Switching back restores the English resolution everywhere.
 	c.SetLocale("en")
 
-	creds, err = c.GetCredentials()
+	creds, _, err = c.GetCredentials()
 	require.NoError(t, err)
 	cred = findCredentialByName(t, creds, "Email Credential (SD-JWT)")
 	require.NotNil(t, cred, "the English name returns after switching back")

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -147,6 +148,12 @@ type RequestorInfo struct {
 	Unverified bool                                   `json:"unverified"`
 	Languages  []string                               `json:"languages"`
 	Wizards    map[IssueWizardIdentifier]*IssueWizard `json:"wizards"`
+	// SupportEmail is the address at which the requestor's own support can be
+	// reached by end users, as opposed to an address for Yivi or for
+	// integrators. Optional.
+	SupportEmail string `json:"support_email,omitempty"`
+	// SupportURL is the requestor's support page for end users. Optional.
+	SupportURL string `json:"support_url,omitempty"`
 }
 
 // RequestorChunk is a number of verified requestors stored together. The RequestorScheme can consist of multiple such chunks
@@ -248,16 +255,15 @@ func buildDependencyTree(contents []IssueWizardItem, conf *Configuration, credsm
 	reversed := make([]IssueWizardItem, 0, len(contents))
 	byID := map[CredentialTypeIdentifier]IssueWizardItem{}
 	skipped := 0
-	for i := len(contents) - 1; i >= 0; i-- {
-		item := contents[i]
+	for _, item := range slices.Backward(contents) {
 		if item.Credential == nil {
 			// If an item does not denote what credential it issues, we cannot take it into account -
 			// just ignore it here and append it back to the end of the wizard just before returning.
 			skipped++
 			continue
 		}
-		reversed = append(reversed, contents[i])
-		byID[*contents[i].Credential] = contents[i]
+		reversed = append(reversed, item)
+		byID[*item.Credential] = item
 	}
 
 	// Build a map containing per level of the dependency tree the (deduplicated) nodes at that level
@@ -328,7 +334,7 @@ func populateDepTree(
 // is returned.
 func (deps credentialDependencies) get(id CredentialTypeIdentifier, conf *Configuration, creds map[CredentialTypeIdentifier]struct{}) []IssueWizardItem {
 	if _, present := deps[id]; !present {
-		deps[id] = conf.CredentialTypes[id].Dependencies.WizardContents().ChoosePath(conf, creds)
+		deps[id] = conf.Snapshot().CredentialTypes[id].Dependencies.WizardContents().ChoosePath(conf, creds)
 	}
 	return deps[id]
 }
@@ -791,7 +797,7 @@ func (ct *CredentialType) SchemeManagerIdentifier() SchemeManagerIdentifier {
 }
 
 func (ct *CredentialType) Logo(conf *Configuration) string {
-	scheme := conf.SchemeManagers[ct.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[ct.SchemeManagerIdentifier()]
 	path := filepath.Join(scheme.path(), ct.IssuerID, "Issues", ct.ID, "logo.png")
 	exists, err := common.PathExists(path)
 	if err != nil || !exists {
@@ -802,7 +808,7 @@ func (ct *CredentialType) Logo(conf *Configuration) string {
 
 // Logo returns the absolute path to the issuer's logo, or empty string if not present.
 func (issuer *Issuer) Logo(conf *Configuration) string {
-	scheme := conf.SchemeManagers[issuer.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[issuer.SchemeManagerIdentifier()]
 	path := filepath.Join(scheme.path(), issuer.ID, "logo.png")
 	exists, err := common.PathExists(path)
 	if err != nil || !exists {

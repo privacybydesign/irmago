@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/privacybydesign/gabi/big"
 
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc"
@@ -397,6 +397,11 @@ type KeyshareAuthResponseData struct {
 type KeyshareAuthResponseClaims struct {
 	jwt.RegisteredClaims
 	KeyshareAuthResponseData
+}
+
+type KeyshareLinkedEmail struct {
+	Email            string `json:"email"`
+	DeleteInProgress bool   `json:"delete_in_progress"`
 }
 
 type KeysharePinStatus struct {

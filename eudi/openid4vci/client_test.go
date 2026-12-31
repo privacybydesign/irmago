@@ -11,17 +11,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lestrrat-go/jwx/v3/jwk"
-	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/lestrrat-go/jwx/v4/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 	"github.com/privacybydesign/irmago/common/clientmodels"
 	"github.com/privacybydesign/irmago/eudi"
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc"
+	"github.com/privacybydesign/irmago/eudi/credentials/vcdmsdjwt"
 	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
+	"github.com/privacybydesign/irmago/eudi/metadata"
 	"github.com/privacybydesign/irmago/eudi/sdjwt"
 	"github.com/privacybydesign/irmago/eudi/sdjwt/sdjwttest"
 	"github.com/privacybydesign/irmago/eudi/services"
 	"github.com/privacybydesign/irmago/eudi/storage"
 	"github.com/privacybydesign/irmago/eudi/storage/db"
+	"github.com/privacybydesign/irmago/eudi/storage/db/models"
 	"github.com/privacybydesign/irmago/eudi/storage/sqlcipherstorage"
 	"github.com/privacybydesign/irmago/eudi/utils"
 	"github.com/privacybydesign/irmago/internal/common"
@@ -64,19 +67,56 @@ func createOpenID4VCiClientForTesting(t *testing.T) (storage.Storage, *Client) {
 
 	holderVerifier := sdjwtvc.NewHolderVerificationProcessor(sdJwtVcVerificationContext)
 
-	credStore := db.NewCredentialStore(s.Db())
-	credentialService := services.NewCredentialService(
-		credStore,
-		db.NewHolderBindingKeyStore(s.Db()),
-		s.FileSystem(),
-		services.NewRevocationService(nil, credStore),
-		nil,
-	)
-	client, err := NewClient(&http.Client{}, conf, holderVerifier, credentialService, services.NewHolderBindingKeyService(conf.Storage.Db()), nil)
+	vcdmVerificationContext := vcdmsdjwt.VerificationContext{
+		X509VerificationContext: &conf.Issuers,
+		Clock:                   eudi_jwt.NewSystemClock(),
+	}
+	vcdmHolderVerifier := vcdmsdjwt.NewHolderVerificationProcessor(vcdmVerificationContext)
+
+	credStore := db.NewSdJwtVcStore(s.Db())
+	formats := services.NewCredentialFormats(conf, holderVerifier, vcdmHolderVerifier, nil, s.Db(), s.FileSystem(), services.NewRevocationService(nil, nil, credStore, db.NewVcdmStore(s.Db())), nil)
+	client, err := NewClient(&http.Client{}, conf, holderVerifier, vcdmHolderVerifier, formats, nil)
 	require.NoError(t, err)
-	client.AllowInsecureHttpForTesting()
+	client.SetAllowInsecureHttp(true)
 
 	return s, client
+}
+
+// TestNewClientRegistersEveryCredentialFormat pins that the client built the
+// way the wallet builds it carries a complete registry entry for every format
+// it claims to support.
+//
+// obtainCredential looks its format up in the registry and fails the session
+// when there is none, so a missing entry disables issuance for that format at
+// runtime with nothing failing at compile time. That is not hypothetical: the
+// parser registry used to be assembled at the call site and was silently
+// dropped twice while merging, each time leaving format dispatch broken.
+func TestNewClientRegistersEveryCredentialFormat(t *testing.T) {
+	s, client := createOpenID4VCiClientForTesting(t)
+	defer s.Close()
+
+	for _, format := range []models.CredentialFormat{
+		models.CredentialFormatSdJwtVc,
+		models.CredentialFormatMsoMdoc,
+	} {
+		support, ok := client.formats[format]
+		require.True(t, ok, "no support registered for format %q", format)
+		require.NotNil(t, support.Parser, "nil parser registered for format %q", format)
+		require.NotNil(t, support.Keys, "nil key binder registered for format %q", format)
+		require.NotNil(t, support.Store, "nil store registered for format %q", format)
+	}
+}
+
+// NewClient refuses a registry that would fail at runtime: none at all, or a
+// format missing one of its three parts.
+func TestNewClientRefusesIncompleteRegistry(t *testing.T) {
+	_, err := NewClient(&http.Client{}, &eudi.Configuration{}, nil, nil, nil, nil)
+	require.Error(t, err)
+
+	_, err = NewClient(&http.Client{}, &eudi.Configuration{}, nil, nil, services.CredentialFormats{
+		models.CredentialFormatSdJwtVc: {Parser: services.NewSdJwtVcCredentialFormatParser(nil)},
+	}, nil)
+	require.Error(t, err)
 }
 
 func TestOpenID4VciClient(t *testing.T) {
@@ -105,7 +145,7 @@ func testIssuingCredential_Success(t *testing.T, credentialOfferEndpointUrl stri
 	storage, client := createOpenID4VCiClientForTesting(t)
 
 	handler := newMockSessionHandler(t)
-	client.NewSession(1, credentialOfferEndpointUrl, "https://open.yivi.app/-/auth-callback", handler)
+	client.NewSession(1, credentialOfferEndpointUrl, "https://open.yivi.app/-/auth-callback", "", handler)
 
 	authCodeRequest := handler.AwaitAuthCodeRequest()
 
@@ -316,7 +356,7 @@ func TestNewSessionCredentialOfferWithoutGrantsContinuesSession(t *testing.T) {
 			transport := &countingRoundTripper{}
 			client := &Client{httpClient: &http.Client{Transport: transport}}
 
-			client.NewSession(1, "openid-credential-offer://?credential_offer="+url.QueryEscape(offer), "https://open.yivi.app/-/auth-callback", handler)
+			client.NewSession(1, "openid-credential-offer://?credential_offer="+url.QueryEscape(offer), "https://open.yivi.app/-/auth-callback", "", handler)
 
 			require.Contains(t, handler.awaitFailure(t).WrappedError, "failed to get and verify credential issuer metadata")
 			require.NotZero(t, transport.requests.Load())
@@ -360,7 +400,7 @@ func TestNewSessionWithoutGrantsDerivesAuthorizationCodeFlow(t *testing.T) {
 	)
 
 	handler := newFailureRecordingHandler(t)
-	client.NewSession(1, "openid-credential-offer://?credential_offer="+url.QueryEscape(offer), "https://open.yivi.app/-/auth-callback", handler)
+	client.NewSession(1, "openid-credential-offer://?credential_offer="+url.QueryEscape(offer), "https://open.yivi.app/-/auth-callback", "", handler)
 
 	select {
 	case received := <-handler.authCodeRequestChannel:
@@ -389,7 +429,7 @@ func TestNewSessionReportsPanicAsSessionFailure(t *testing.T) {
 		httpClient: &http.Client{Transport: &panickingRoundTripper{message: "injected panic"}},
 	}
 
-	client.NewSession(1, "openid-credential-offer://?credential_offer_uri=http://issuer.example.com/offer", "https://open.yivi.app/-/auth-callback", handler)
+	client.NewSession(1, "openid-credential-offer://?credential_offer_uri=http://issuer.example.com/offer", "https://open.yivi.app/-/auth-callback", "", handler)
 
 	sessionError := handler.awaitFailure(t)
 	require.Equal(t, "panic", sessionError.ErrorType)
@@ -542,4 +582,111 @@ func createCredentialInfoAndVerifiedSdJwtVc(
 	}
 
 	return &info, verifiedSdJwtVc, nil
+}
+
+// The wallet always uses PKCE with S256 in the authorization code flow, also when
+// the authorization server does not advertise code_challenge_methods_supported,
+// and refuses an authorization server that only offers "plain".
+func TestNewSessionAuthorizationCodeFlowAlwaysUsesPkceS256(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// methods is the code_challenge_methods_supported member of the
+		// authorization server metadata, or "" to leave it out.
+		methods   string
+		expectErr string
+	}{
+		{name: "S256 advertised", methods: `["S256"]`},
+		{name: "nothing advertised", methods: ""},
+		{name: "only plain advertised", methods: `["plain"]`, expectErr: "does not support PKCE with S256"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			storage, client := createOpenID4VCiClientForTesting(t)
+			defer storage.Close()
+
+			methodsMember := ""
+			if tt.methods != "" {
+				methodsMember = `, "code_challenge_methods_supported": ` + tt.methods
+			}
+
+			var issuerBaseUrl string
+			issuerTestServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasPrefix(r.URL.Path, "/.well-known/openid-credential-issuer"):
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(testdata.GetWellKnownConfigurationUrl(issuerBaseUrl)))
+				case r.URL.Path == "/.well-known/oauth-authorization-server":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(fmt.Appendf(nil, `{
+						"issuer": %q,
+						"authorization_endpoint": "%s/authorize",
+						"token_endpoint": "%s/token",
+						"response_types_supported": ["code"],
+						"grant_types_supported": ["authorization_code"]%s
+					}`, issuerBaseUrl, issuerBaseUrl, issuerBaseUrl, methodsMember))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer issuerTestServer.Close()
+			issuerBaseUrl = issuerTestServer.URL
+
+			offer := fmt.Sprintf(
+				`{"credential_issuer":"%s/b0ce4f83-1946-4037-b13c-641191fd3214","credential_configuration_ids":["employee-badge"]}`,
+				issuerBaseUrl,
+			)
+
+			handler := newFailureRecordingHandler(t)
+			client.NewSession(1, "openid-credential-offer://?credential_offer="+url.QueryEscape(offer), "https://open.yivi.app/-/auth-callback", "", handler)
+
+			select {
+			case received := <-handler.authCodeRequestChannel:
+				require.Empty(t, tt.expectErr, "the session started the authorization code flow instead of failing")
+				parameters := url.Values(received.request.AuthorizationParameters)
+				require.Equal(t, "S256", parameters.Get("code_challenge_method"))
+				require.NotEmpty(t, parameters.Get("code_challenge"))
+
+				received.callback(false, nil)
+				require.Contains(t, handler.awaitFailure(t).WrappedError, "cancelled or denied by user")
+			case failure := <-handler.failures:
+				require.NotEmpty(t, tt.expectErr, "session failed: %v", failure.WrappedError)
+				require.Contains(t, failure.WrappedError, tt.expectErr)
+			case <-time.After(30 * time.Second):
+				t.Fatal("session neither started the authorization code flow nor failed")
+			}
+		})
+	}
+}
+
+// An av-vci:// link is the EU age verification profile's, so it may only offer
+// proof of age.
+func TestAgeVerificationLinkOnlyOffersProofOfAge(t *testing.T) {
+	configurations := map[string]metadata.CredentialConfiguration{
+		"proof_of_age": {Format: metadata.CredentialFormatIdentifier_MsoMdoc, Doctype: "eu.europa.ec.av.1"},
+		"pid":          {Format: metadata.CredentialFormatIdentifier_MsoMdoc, Doctype: "eu.europa.ec.eudi.pid.1"},
+	}
+	for name, test := range map[string]struct {
+		link    string
+		offered []string
+		refused bool
+	}{
+		"age link with proof of age":         {"av-vci://?credential_offer=x", []string{"proof_of_age"}, false},
+		"age link with another credential":   {"av-vci://?credential_offer=x", []string{"pid"}, true},
+		"age link with proof of age and pid": {"av-vci://?credential_offer=x", []string{"proof_of_age", "pid"}, true},
+		"age link with an unknown id":        {"av-vci://?credential_offer=x", []string{"missing"}, true},
+		"upper case scheme":                  {"AV-VCI://?credential_offer=x", []string{"pid"}, true},
+		"ordinary link":                      {"openid-credential-offer://?credential_offer=x", []string{"pid"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := validateAgeVerificationOffer(
+				test.link,
+				&CredentialOffer{CredentialConfigurationIds: test.offered},
+				&metadata.CredentialIssuerMetadata{CredentialConfigurationsSupported: configurations},
+			)
+			if test.refused {
+				require.ErrorContains(t, err, "av-vci")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

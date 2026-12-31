@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-co-op/gocron"
@@ -31,11 +33,14 @@ import (
 // Configuration keeps track of schemes, issuers, credential types and public keys,
 // dezerializing them from an irma_configuration folder, and downloads and saves new ones on demand.
 type Configuration struct {
+	// The maps in this struct are the working copy of the code that parses and updates schemes.
+	// A scheme update changes them in place, so read or change them only inside Update.
+	// Everything else reads Snapshot(), whose maps never change after it is returned.
 	SchemeManagers  map[SchemeManagerIdentifier]*SchemeManager
 	Issuers         map[IssuerIdentifier]*Issuer
 	CredentialTypes map[CredentialTypeIdentifier]*CredentialType
 	AttributeTypes  map[AttributeTypeIdentifier]*AttributeType
-	kssPublicKeys   map[SchemeManagerIdentifier]map[int]*rsa.PublicKey
+	kssPublicKeys   concmap.ConcMap[kssPublicKeyIdentifier, *rsa.PublicKey]
 	publicKeys      concmap.ConcMap[PublicKeyIdentifier, *gabikeys.PublicKey]
 	reverseHashes   map[string]CredentialTypeIdentifier
 
@@ -52,8 +57,10 @@ type Configuration struct {
 	// (i.e., invalid signature, parsing error), and the problem that occurred when parsing them
 	DisabledSchemeManagers map[SchemeManagerIdentifier]*SchemeManagerError
 
-	// Listeners for configuration changes from initialization and updating of the schemes
-	UpdateListeners []ConfigurationListener
+	// Listeners for configuration changes from initialization and updating of the schemes.
+	// Left out of JSON: functions cannot be encoded, so one listener would make encoding the
+	// whole configuration fail.
+	UpdateListeners []ConfigurationListener `json:"-"`
 
 	// Path to the irma_configuration folder that this instance represents
 	Path        string
@@ -66,6 +73,84 @@ type Configuration struct {
 	initialized bool
 	assets      string
 	readOnly    bool
+
+	// Behind a pointer, so that a copy of a Configuration shares it. Nil if the Configuration
+	// was not made by NewConfiguration: then nothing updates it and its maps are the snapshot.
+	state *configurationState
+}
+
+type configurationState struct {
+	updateMutex sync.Mutex // held by Update
+	snapshot    atomic.Pointer[ConfigurationSnapshot]
+}
+
+// ConfigurationSnapshot is what a Configuration knew from its schemes at one moment. Nothing
+// changes its maps after Configuration.Snapshot returned it: a scheme update makes a new one.
+type ConfigurationSnapshot struct {
+	SchemeManagers           map[SchemeManagerIdentifier]*SchemeManager
+	Issuers                  map[IssuerIdentifier]*Issuer
+	CredentialTypes          map[CredentialTypeIdentifier]*CredentialType
+	AttributeTypes           map[AttributeTypeIdentifier]*AttributeType
+	RequestorSchemes         map[RequestorSchemeIdentifier]*RequestorScheme
+	Requestors               map[string]*RequestorInfo
+	IssueWizards             map[IssueWizardIdentifier]*IssueWizard
+	DisabledRequestorSchemes map[RequestorSchemeIdentifier]*SchemeManagerError
+	DisabledSchemeManagers   map[SchemeManagerIdentifier]*SchemeManagerError
+	reverseHashes            map[string]CredentialTypeIdentifier
+}
+
+type kssPublicKeyIdentifier struct {
+	scheme  SchemeManagerIdentifier
+	counter int
+}
+
+// Snapshot returns the contents of the schemes as they are now. It is safe to use while a
+// scheme update runs: the update does not change the snapshot, later calls return a new one.
+func (conf *Configuration) Snapshot() *ConfigurationSnapshot {
+	if conf.state == nil {
+		return conf.workingCopy()
+	}
+	return conf.state.snapshot.Load()
+}
+
+// Update runs f, which may read and change the maps of conf, and then shows the result to
+// the readers of Snapshot. Updates run one at a time, so f must not call Update itself.
+func (conf *Configuration) Update(f func()) {
+	if conf.state == nil {
+		f()
+		return
+	}
+	conf.state.updateMutex.Lock()
+	defer conf.state.updateMutex.Unlock()
+	f()
+	s := conf.workingCopy()
+	s.SchemeManagers = maps.Clone(s.SchemeManagers)
+	s.Issuers = maps.Clone(s.Issuers)
+	s.CredentialTypes = maps.Clone(s.CredentialTypes)
+	s.AttributeTypes = maps.Clone(s.AttributeTypes)
+	s.RequestorSchemes = maps.Clone(s.RequestorSchemes)
+	s.Requestors = maps.Clone(s.Requestors)
+	s.IssueWizards = maps.Clone(s.IssueWizards)
+	s.DisabledRequestorSchemes = maps.Clone(s.DisabledRequestorSchemes)
+	s.DisabledSchemeManagers = maps.Clone(s.DisabledSchemeManagers)
+	s.reverseHashes = maps.Clone(s.reverseHashes)
+	conf.state.snapshot.Store(s)
+}
+
+// workingCopy returns the maps of conf themselves, which the next update changes.
+func (conf *Configuration) workingCopy() *ConfigurationSnapshot {
+	return &ConfigurationSnapshot{
+		SchemeManagers:           conf.SchemeManagers,
+		Issuers:                  conf.Issuers,
+		CredentialTypes:          conf.CredentialTypes,
+		AttributeTypes:           conf.AttributeTypes,
+		RequestorSchemes:         conf.RequestorSchemes,
+		Requestors:               conf.Requestors,
+		IssueWizards:             conf.IssueWizards,
+		DisabledRequestorSchemes: conf.DisabledRequestorSchemes,
+		DisabledSchemeManagers:   conf.DisabledSchemeManagers,
+		reverseHashes:            conf.reverseHashes,
+	}
 }
 
 // ConfigurationListener are the interface provided to react to changes in schemes.
@@ -103,14 +188,17 @@ func NewConfiguration(path string, opts ConfigurationOptions) (conf *Configurati
 	}
 
 	conf = &Configuration{
-		Path:     path,
-		assets:   opts.Assets,
-		readOnly: opts.ReadOnly,
-		options:  opts,
+		Path:          path,
+		assets:        opts.Assets,
+		readOnly:      opts.ReadOnly,
+		options:       opts,
+		publicKeys:    concmap.New[PublicKeyIdentifier, *gabikeys.PublicKey](),
+		kssPublicKeys: concmap.New[kssPublicKeyIdentifier, *rsa.PublicKey](),
+		state:         &configurationState{},
 	}
 
 	// Init all maps
-	conf.clear()
+	conf.Update(conf.clear)
 
 	return
 }
@@ -119,7 +207,7 @@ func NewConfiguration(path string, opts ConfigurationOptions) (conf *Configurati
 // listing the containing schemes, issuers and credential types.
 func (conf *Configuration) ParseFolder() (err error) {
 	// Init all maps
-	conf.clear()
+	conf.Update(conf.clear)
 
 	// Copy any new or updated schemes out of the assets into storage
 	if conf.assets != "" {
@@ -238,15 +326,16 @@ func (conf *Configuration) ParseOrRestoreFolder() (rerr error) {
 		return err
 	}
 
-	for id := range conf.DisabledSchemeManagers {
-		if err = conf.reinstallScheme(conf.SchemeManagers[id]); err != nil {
+	// Each read below takes a new snapshot: reinstalling a scheme changes the configuration
+	for id := range conf.Snapshot().DisabledSchemeManagers {
+		if err = conf.reinstallScheme(conf.Snapshot().SchemeManagers[id]); err != nil {
 			rerr = err
 			Logger.Warn("failed to reinstall issuer scheme: ", err)
 		}
 	}
 
-	for id := range conf.DisabledRequestorSchemes {
-		if err = conf.reinstallScheme(conf.RequestorSchemes[id]); err != nil {
+	for id := range conf.Snapshot().DisabledRequestorSchemes {
+		if err = conf.reinstallScheme(conf.Snapshot().RequestorSchemes[id]); err != nil {
 			rerr = err
 			Logger.Warn("failed to reinstall requestor scheme: ", err)
 		}
@@ -283,7 +372,7 @@ func (conf *Configuration) Download(session SessionRequest) (downloaded *IrmaIde
 
 	// Try updating them
 	for id := range allMissing.allSchemes() {
-		if err = conf.UpdateScheme(conf.SchemeManagers[id], downloaded); err != nil {
+		if err = conf.UpdateScheme(conf.Snapshot().SchemeManagers[id], downloaded); err != nil {
 			return
 		}
 	}
@@ -340,14 +429,15 @@ func (conf *Configuration) PublicKeyLatest(id IssuerIdentifier) (*gabikeys.Publi
 }
 
 func (conf *Configuration) PublicKeyIndices(issuerid IssuerIdentifier) (i []uint, err error) {
-	scheme := conf.SchemeManagers[issuerid.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[issuerid.SchemeManagerIdentifier()]
 	return matchKeyPattern(filepath.Join(scheme.path(), issuerid.Name(), "PublicKeys", "*"))
 }
 
 func (conf *Configuration) ValidateKeys() error {
 	const expiryBoundary = int64(time.Hour/time.Second) * 24 * 31 // 1 month, TODO make configurable
 
-	for issuerid, issuer := range conf.Issuers {
+	snapshot := conf.Snapshot()
+	for issuerid, issuer := range snapshot.Issuers {
 		if err := conf.parseKeysFolder(issuerid); err != nil {
 			return err
 		}
@@ -377,7 +467,7 @@ func (conf *Configuration) ValidateKeys() error {
 
 		// Check that the current public key supports enough attributes for all credential types
 		// issued by this issuer
-		for id, typ := range conf.CredentialTypes {
+		for id, typ := range snapshot.CredentialTypes {
 			if id.IssuerIdentifier() != issuerid {
 				continue
 			}
@@ -414,27 +504,27 @@ func (conf *Configuration) KeyshareServerKeyFunc(scheme SchemeManagerIdentifier)
 
 // KeyshareServerPublicKey returns the i'th public key of the specified scheme.
 func (conf *Configuration) KeyshareServerPublicKey(schemeid SchemeManagerIdentifier, i int) (*rsa.PublicKey, error) {
-	if _, contains := conf.kssPublicKeys[schemeid]; !contains {
-		conf.kssPublicKeys[schemeid] = make(map[int]*rsa.PublicKey)
+	id := kssPublicKeyIdentifier{schemeid, i}
+	// Read the cache once: a scheme update can empty it between two reads
+	if pk := conf.kssPublicKeys.Get(id); pk != nil {
+		return pk, nil
 	}
-	if _, contains := conf.kssPublicKeys[schemeid][i]; !contains {
-		scheme := conf.SchemeManagers[schemeid]
-		pkbts, err := os.ReadFile(filepath.Join(scheme.path(), fmt.Sprintf("kss-%d.pem", i)))
-		if err != nil {
-			return nil, err
-		}
-		pkblk, _ := pem.Decode(pkbts)
-		genericPk, err := x509.ParsePKIXPublicKey(pkblk.Bytes)
-		if err != nil {
-			return nil, err
-		}
-		pk, ok := genericPk.(*rsa.PublicKey)
-		if !ok {
-			return nil, errors.New("Invalid keyshare server public key")
-		}
-		conf.kssPublicKeys[schemeid][i] = pk
+	scheme := conf.Snapshot().SchemeManagers[schemeid]
+	pkbts, err := os.ReadFile(filepath.Join(scheme.path(), fmt.Sprintf("kss-%d.pem", i)))
+	if err != nil {
+		return nil, err
 	}
-	return conf.kssPublicKeys[schemeid][i], nil
+	pkblk, _ := pem.Decode(pkbts)
+	genericPk, err := x509.ParsePKIXPublicKey(pkblk.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	pk, ok := genericPk.(*rsa.PublicKey)
+	if !ok {
+		return nil, errors.New("Invalid keyshare server public key")
+	}
+	conf.kssPublicKeys.Set(id, pk)
+	return pk, nil
 }
 
 // IsInitialized indicates whether this instance has successfully been initialized.
@@ -443,15 +533,34 @@ func (conf *Configuration) IsInitialized() bool {
 }
 
 func (conf *Configuration) ContainsAttributeType(attr AttributeTypeIdentifier) bool {
-	_, contains := conf.AttributeTypes[attr]
+	_, contains := conf.Snapshot().AttributeTypes[attr]
 	return contains && conf.ContainsCredentialType(attr.CredentialTypeIdentifier())
 }
 
 // ContainsCredentialType checks if the configuration contains the specified credential type.
 func (conf *Configuration) ContainsCredentialType(cred CredentialTypeIdentifier) bool {
-	return conf.SchemeManagers[cred.IssuerIdentifier().SchemeManagerIdentifier()] != nil &&
-		conf.Issuers[cred.IssuerIdentifier()] != nil &&
-		conf.CredentialTypes[cred] != nil
+	snapshot := conf.Snapshot()
+	return snapshot.SchemeManagers[cred.IssuerIdentifier().SchemeManagerIdentifier()] != nil &&
+		snapshot.Issuers[cred.IssuerIdentifier()] != nil &&
+		snapshot.CredentialTypes[cred] != nil
+}
+
+// CredentialTypeDeprecated reports whether the scheme no longer issues the credential
+// type: it or its issuer has a DeprecatedSince that has passed. Credentials of such a
+// type can still be held and disclosed, but no longer obtained. A DeprecatedSince in
+// the future is not in effect yet. Unknown credential types are not deprecated.
+func (conf *Configuration) CredentialTypeDeprecated(cred CredentialTypeIdentifier) bool {
+	snapshot := conf.Snapshot()
+	credType := snapshot.CredentialTypes[cred]
+	if credType == nil {
+		return false
+	}
+	now := Timestamp(time.Now())
+	if since := credType.DeprecatedSince; !since.IsZero() && since.Before(now) {
+		return true
+	}
+	issuer := snapshot.Issuers[credType.IssuerIdentifier()]
+	return issuer != nil && !issuer.DeprecatedSince.IsZero() && issuer.DeprecatedSince.Before(now)
 }
 
 func (conf *Configuration) addReverseHash(credid CredentialTypeIdentifier) {
@@ -460,15 +569,16 @@ func (conf *Configuration) addReverseHash(credid CredentialTypeIdentifier) {
 }
 
 func (conf *Configuration) hashToCredentialType(hash []byte) *CredentialType {
-	if str, exists := conf.reverseHashes[base64.StdEncoding.EncodeToString(hash)]; exists {
-		return conf.CredentialTypes[str]
+	snapshot := conf.Snapshot()
+	if str, exists := snapshot.reverseHashes[base64.StdEncoding.EncodeToString(hash)]; exists {
+		return snapshot.CredentialTypes[str]
 	}
 	return nil
 }
 
 // parse $schememanager/$issuer/PublicKeys/$i.xml for $i = 1, ...
 func (conf *Configuration) parseKeysFolder(issuerid IssuerIdentifier) error {
-	scheme := conf.SchemeManagers[issuerid.SchemeManagerIdentifier()]
+	scheme := conf.Snapshot().SchemeManagers[issuerid.SchemeManagerIdentifier()]
 	pattern := filepath.Join(scheme.path(), issuerid.Name(), "PublicKeys", "*")
 	files, err := filepath.Glob(pattern)
 	if err != nil {
@@ -535,8 +645,13 @@ func (conf *Configuration) clear() {
 	conf.Requestors = make(map[string]*RequestorInfo)
 	conf.IssueWizards = make(map[IssueWizardIdentifier]*IssueWizard)
 	conf.DisabledRequestorSchemes = make(map[RequestorSchemeIdentifier]*SchemeManagerError)
-	conf.kssPublicKeys = make(map[SchemeManagerIdentifier]map[int]*rsa.PublicKey)
-	conf.publicKeys = concmap.New[PublicKeyIdentifier, *gabikeys.PublicKey]()
+	// The key caches are emptied, not replaced: other goroutines may be using them
+	if conf.state == nil { // not made by NewConfiguration, so it has no caches yet
+		conf.kssPublicKeys = concmap.New[kssPublicKeyIdentifier, *rsa.PublicKey]()
+		conf.publicKeys = concmap.New[PublicKeyIdentifier, *gabikeys.PublicKey]()
+	}
+	conf.kssPublicKeys.DeleteIf(func(kssPublicKeyIdentifier, *rsa.PublicKey) bool { return true })
+	conf.publicKeys.DeleteIf(func(PublicKeyIdentifier, *gabikeys.PublicKey) bool { return true })
 	conf.reverseHashes = make(map[string]CredentialTypeIdentifier)
 	if conf.PrivateKeys == nil { // keep if already populated
 		conf.PrivateKeys = &privateKeyRingMerge{}
@@ -555,6 +670,7 @@ func validateDemoPrefix(ts TranslatedString, langs []string) error {
 }
 
 func (conf *Configuration) checkCredentialTypes(session SessionRequest, missing *IrmaIdentifierSet, requiredMissing *IrmaIdentifierSet) {
+	snapshot := conf.Snapshot()
 	var typ *CredentialType
 	var contains bool
 
@@ -562,7 +678,7 @@ func (conf *Configuration) checkCredentialTypes(session SessionRequest, missing 
 	case *IssuanceRequest:
 		for _, credreq := range s.Credentials {
 			// First check if we have this credential type
-			typ, contains = conf.CredentialTypes[credreq.CredentialTypeID]
+			typ, contains = snapshot.CredentialTypes[credreq.CredentialTypeID]
 			if !contains {
 				missing.CredentialTypes[credreq.CredentialTypeID] = struct{}{}
 				continue
@@ -588,7 +704,7 @@ func (conf *Configuration) checkCredentialTypes(session SessionRequest, missing 
 
 	_ = session.Disclosure().Disclose.Iterate(func(attr *AttributeRequest) error {
 		credid := attr.Type.CredentialTypeIdentifier()
-		if typ, contains = conf.CredentialTypes[credid]; !contains {
+		if typ, contains = snapshot.CredentialTypes[credid]; !contains {
 			missing.CredentialTypes[credid] = struct{}{}
 			return nil
 		}
@@ -614,7 +730,7 @@ func (conf *Configuration) checkIdentifiers(session SessionRequest) (*IrmaIdenti
 // instance.
 func (conf *Configuration) checkSchemes(session SessionRequest, missing *IrmaIdentifierSet) {
 	for id := range session.Identifiers().SchemeManagers {
-		scheme, contains := conf.SchemeManagers[id]
+		scheme, contains := conf.Snapshot().SchemeManagers[id]
 		if !contains || scheme.Status != SchemeManagerStatusValid {
 			missing.SchemeManagers[id] = struct{}{}
 		}
@@ -623,7 +739,7 @@ func (conf *Configuration) checkSchemes(session SessionRequest, missing *IrmaIde
 
 func (conf *Configuration) checkIssuers(set *IrmaIdentifierSet, missing *IrmaIdentifierSet) error {
 	for issid := range set.Issuers {
-		if _, contains := conf.Issuers[issid]; !contains {
+		if _, contains := conf.Snapshot().Issuers[issid]; !contains {
 			missing.Issuers[issid] = struct{}{}
 		}
 	}
@@ -789,7 +905,6 @@ func (conf *Configuration) join(other *Configuration) {
 	maps.Copy(conf.CredentialTypes, other.CredentialTypes)
 	maps.Copy(conf.reverseHashes, other.reverseHashes)
 	maps.Copy(conf.AttributeTypes, other.AttributeTypes)
-	maps.Copy(conf.kssPublicKeys, other.kssPublicKeys)
 	maps.Copy(conf.RequestorSchemes, other.RequestorSchemes)
 	maps.Copy(conf.Requestors, other.Requestors)
 	maps.Copy(conf.IssueWizards, other.IssueWizards)
@@ -797,8 +912,9 @@ func (conf *Configuration) join(other *Configuration) {
 	other.publicKeys.Iterate(func(key PublicKeyIdentifier, val *gabikeys.PublicKey) {
 		conf.publicKeys.Set(key, val)
 	})
-
-	conf.CallListeners()
+	other.kssPublicKeys.Iterate(func(key kssPublicKeyIdentifier, val *rsa.PublicKey) {
+		conf.kssPublicKeys.Set(key, val)
+	})
 }
 
 func (e *UnknownIdentifierError) Error() string {

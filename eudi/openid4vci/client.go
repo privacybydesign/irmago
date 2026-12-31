@@ -16,6 +16,8 @@ import (
 	"github.com/privacybydesign/irmago/eudi"
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc"
 	"github.com/privacybydesign/irmago/eudi/credentials/sdjwtvc/typemetadata"
+	"github.com/privacybydesign/irmago/eudi/credentials/vcdm"
+	"github.com/privacybydesign/irmago/eudi/credentials/vcdmsdjwt"
 	"github.com/privacybydesign/irmago/eudi/metadata"
 	"github.com/privacybydesign/irmago/eudi/services"
 )
@@ -29,15 +31,17 @@ type SdJwtVcStorageClient interface {
 type Client struct {
 	Configuration  *eudi.Configuration
 	httpClient     *http.Client
-	currentSession *session
 	holderVerifier *sdjwtvc.HolderVerificationProcessor
 
-	credentialService services.CredentialService
+	// vcdmHolderVerifier verifies received SD-JWT-secured VCDM credentials. The
+	// registry's parsers hold it; the client keeps it to apply
+	// SetAllowInsecureHttp.
+	vcdmHolderVerifier *vcdmsdjwt.HolderVerificationProcessor
 
-	// holderKeyBinder creates the holder binding keys and OpenID4VCI proofs of
-	// possession during issuance. It is a required dependency (software or
-	// WSCA-backed); see NewClient.
-	holderKeyBinder HolderKeyBinder
+	// formats is the per-format registry: how each credential format is
+	// verified, which keys it is bound to, and where it is stored. Sessions look
+	// their format up here by the credential configuration's format identifier.
+	formats services.CredentialFormats
 
 	// currentLocale drives which translations are resolved into DTOs and
 	// which logo is downloaded during issuance. Sessions snapshot it at flow
@@ -48,36 +52,46 @@ type Client struct {
 	allowInsecureHttp bool
 }
 
-// NewClient builds an OpenID4VCI client. holderKeyBinder is required: pass
-// services.NewHolderBindingKeyService(config.Storage.Db()) for the default
-// software, storage-backed binder, or a WSCA-backed implementation to keep the
-// holder private key out of this process.
+// NewClient builds an OpenID4VCI client over the given per-format registry.
+// Build the registry with services.NewCredentialFormats, which derives every
+// supported format in one place; a registry missing a format fails that
+// format's issuance at runtime, so an empty one is refused here.
 func NewClient(httpClient *http.Client,
 	config *eudi.Configuration,
 	holderVerifier *sdjwtvc.HolderVerificationProcessor,
-	credentialService services.CredentialService,
-	holderKeyBinder HolderKeyBinder,
+	vcdmHolderVerifier *vcdmsdjwt.HolderVerificationProcessor,
+	formats services.CredentialFormats,
 	currentLocale *clientmodels.CurrentLocale,
 ) (*Client, error) {
 	if config == nil {
 		return nil, fmt.Errorf("configuration cannot be nil")
 	}
-	if holderKeyBinder == nil {
-		return nil, fmt.Errorf("holderKeyBinder cannot be nil")
+	if len(formats) == 0 {
+		return nil, fmt.Errorf("no credential formats registered")
+	}
+	for format, support := range formats {
+		if support.Parser == nil || support.Keys == nil || support.Store == nil {
+			return nil, fmt.Errorf("credential format %q is registered incompletely", format)
+		}
 	}
 	return &Client{
-		httpClient:        httpClient,
-		Configuration:     config,
-		holderVerifier:    holderVerifier,
-		credentialService: credentialService,
-		holderKeyBinder:   holderKeyBinder,
-		currentLocale:     currentLocale,
+		httpClient:         httpClient,
+		Configuration:      config,
+		holderVerifier:     holderVerifier,
+		vcdmHolderVerifier: vcdmHolderVerifier,
+		formats:            formats,
+		currentLocale:      currentLocale,
 	}, nil
 }
 
-func (client *Client) AllowInsecureHttpForTesting() {
-	client.allowInsecureHttp = true
-	client.holderVerifier.SetAllowInsecureDidWeb(true)
+// SetAllowInsecureHttp selects whether plain-HTTP credential issuers, VCT URLs
+// and did:web issuers are accepted. Only developer mode should turn this on.
+// Sessions snapshot the setting when they start, so a session already running
+// keeps the value it began with.
+func (client *Client) SetAllowInsecureHttp(allow bool) {
+	client.allowInsecureHttp = allow
+	client.holderVerifier.SetAllowInsecureDidWeb(allow)
+	client.vcdmHolderVerifier.SetAllowInsecureDidWeb(allow)
 }
 
 // NewSession starts an OpenID4VCI issuance session. `redirectUri` is the OAuth
@@ -85,13 +99,14 @@ func (client *Client) AllowInsecureHttpForTesting() {
 // server in both the authorize request (auth-code flow) and the token request
 // (both auth-code and pre-authorized-code flows). The mobile wallet derives it
 // from the host of the inbound universal link that started the session, so
-// staging-host offers result in staging-host callbacks.
-func (client *Client) NewSession(sessionId int, credentialOfferEndpointUrl string, redirectUri string, handler Handler) SessionDismisser {
-	client.handleSessionAsync(sessionId, credentialOfferEndpointUrl, redirectUri, handler)
+// staging-host offers result in staging-host callbacks. `knownTransactionCode`
+// is empty unless the app already has the offer's transaction code.
+func (client *Client) NewSession(sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) SessionDismisser {
+	client.handleSessionAsync(sessionId, credentialOfferEndpointUrl, redirectUri, knownTransactionCode, handler)
 	return client
 }
 
-func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointUrl string, redirectUri string, handler Handler) {
+func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointUrl string, redirectUri string, knownTransactionCode string, handler Handler) {
 	go func() {
 		// This goroutine is owned by irmago, so the app bridge's own recover
 		// does not cover it: an unrecovered panic here aborts the whole host
@@ -127,6 +142,11 @@ func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointU
 			return
 		}
 
+		if err := validateAgeVerificationOffer(credentialOfferEndpointUrl, credentialOffer, credentialIssuerMetadata); err != nil {
+			handleFailure(handler, "%v", err)
+			return
+		}
+
 		// SD-JWT VC type metadata is the spec-preferred source for credential
 		// display/claims (OID4VCI v1.0 § 12.2.4: format-specific mechanisms are
 		// "always preferred" over credential_metadata). Snapshot the VCI
@@ -143,7 +163,7 @@ func (client *Client) handleSessionAsync(sessionId int, credentialOfferEndpointU
 		client.downloadLogos(ctx, credentialOffer, credentialIssuerMetadata, locale)
 
 		// Everything looks in order; handle the session by starting the Authorization flow (e.g. show UI to user, obtain authorization, etc)
-		err = client.handleCredentialOffer(sessionId, credentialOffer, credentialIssuerMetadata, baseline, resolver, redirectUri, locale, handler)
+		err = client.handleCredentialOffer(sessionId, credentialOffer, credentialIssuerMetadata, baseline, resolver, redirectUri, knownTransactionCode, locale, handler)
 
 		if err != nil {
 			handleFailure(handler, "failed to handle credential offer: %v", err)
@@ -158,6 +178,7 @@ func (client *Client) handleCredentialOffer(
 	originalCredentialMetadata map[string]*metadata.CredentialMetadata,
 	vctResolver *typemetadata.Resolver,
 	redirectUri string,
+	knownTransactionCode string,
 	locale string,
 	handler Handler,
 ) error {
@@ -167,7 +188,8 @@ func (client *Client) handleCredentialOffer(
 		return fmt.Errorf("failed to convert credential info list: %v", err)
 	}
 
-	client.currentSession = &session{
+	// Not kept in the client: sessions run on their own goroutines, and may overlap
+	s := &session{
 		id:                         sessionId,
 		credentialOffer:            credentialOffer,
 		credentialIssuerMetadata:   credentialIssuerMetadata,
@@ -176,20 +198,16 @@ func (client *Client) handleCredentialOffer(
 		handler:                    handler,
 		httpClient:                 client.httpClient,
 		holderVerifier:             client.holderVerifier,
-		holderKeyBinder:            client.holderKeyBinder,
 		storage:                    client.Configuration.Storage,
-		credentialService:          client.credentialService,
+		formats:                    client.formats,
 		vctResolver:                vctResolver,
 		allowInsecureHttp:          client.allowInsecureHttp,
 		originalCredentialMetadata: originalCredentialMetadata,
 		locale:                     locale,
 		redirectUri:                redirectUri,
+		knownTransactionCode:       knownTransactionCode,
 	}
-	defer func() {
-		client.currentSession = nil
-	}()
-
-	client.currentSession.perform()
+	s.perform()
 	return nil
 }
 
@@ -231,6 +249,31 @@ func (client *Client) validateCredentialOfferEndpointAndObtainCredentialOfferPar
 	}
 
 	return credentialOffer, nil
+}
+
+const (
+	// ageVerificationScheme is the EU age verification profile's own scheme for a
+	// credential offer (Annex A).
+	ageVerificationScheme  = "av-vci"
+	ageVerificationDoctype = "eu.europa.ec.av.1"
+)
+
+// validateAgeVerificationOffer refuses an av-vci:// link that offers anything but
+// proof of age. Offers under any other scheme pass.
+func validateAgeVerificationOffer(offerUrl string, offer *CredentialOffer, issuerMetadata *metadata.CredentialIssuerMetadata) error {
+	parsedUrl, err := url.Parse(offerUrl)
+	if err != nil {
+		return fmt.Errorf("failed to parse credential offer link: %w", err)
+	}
+	if parsedUrl.Scheme != ageVerificationScheme {
+		return nil
+	}
+	for _, id := range offer.CredentialConfigurationIds {
+		if doctype := issuerMetadata.CredentialConfigurationsSupported[id].Doctype; doctype != ageVerificationDoctype {
+			return fmt.Errorf("an %s link may only offer %s, but %q has doctype %q", ageVerificationScheme, ageVerificationDoctype, id, doctype)
+		}
+	}
+	return nil
 }
 
 func (client *Client) ParseAndValidateCredentialOffer(credentialOfferJson string) (*CredentialOffer, error) {
@@ -327,7 +370,9 @@ func (client *Client) GetAndVerifyCredentialIssuerMetadata(credentialOffer *Cred
 	}
 
 	// Validate the Credential Issuer metadata against the spec
-	validator := CredentialIssuerMetadataValidator{}
+	validator := CredentialIssuerMetadataValidator{
+		allowInsecureHttp: client.allowInsecureHttp,
+	}
 	err = validator.Verify(credentialIssuerMetadata)
 	if err != nil {
 		return nil, fmt.Errorf("failed to validate credential issuer metadata: %v", err)
@@ -374,8 +419,9 @@ func (client *Client) convertToCredentialInfoList(
 	result := make([]*clientmodels.CredentialDescriptor, 0, len(requestedCredentialConfigs))
 	for _, configID := range requestedCredentialConfigs {
 		if config, ok := credentialIssuerMetadata.CredentialConfigurationsSupported[configID]; ok {
-			if config.Format != metadata.CredentialFormatIdentifier_SdJwtVc {
-				// We only support SD-JWT VCs for now
+			if config.Format != metadata.CredentialFormatIdentifier_SdJwtVc &&
+				config.Format != metadata.CredentialFormatIdentifier_SdJwtVcdm &&
+				config.Format != metadata.CredentialFormatIdentifier_MsoMdoc {
 				continue
 			}
 
@@ -388,26 +434,42 @@ func (client *Client) convertToCredentialInfoList(
 			displays := metadata.ToTranslateableList(config.CredentialMetadata.Display)
 			name := clientmodels.Resolve(metadata.ConvertDisplayToTranslatedString(displays), locale)
 
-			credentialLogoManager := client.Configuration.Storage.FileSystem().Credentials().LogoManager()
+			credentialLogoManager := client.Configuration.Storage.FileSystem().Credentials().ImageManager()
 			image := services.LoadResolvedLogo(credentialLogoManager,
 				metadata.LogoURIsByLanguage(config.CredentialMetadata.Display), locale)
 
 			result = append(result, &clientmodels.CredentialDescriptor{
-				CredentialId: config.VerifiableCredentialType,
+				CredentialId: credentialConfigurationTypeIdentity(config),
 				Name:         name,
 				Issuer: clientmodels.TrustedParty{
 					Name: issuerName,
 				},
 				Attributes: convertClaimsToAttributes(config.CredentialMetadata.Claims, locale),
 				Image:      image,
+				Format:     clientmodels.CredentialFormat(config.Format),
 			})
 		}
 	}
 	return result, nil
 }
 
+// credentialConfigurationTypeIdentity returns the credential type identity a
+// configuration advertises: the `vct` for an IETF SD-JWT VC, or the
+// @context+type composite for an SD-JWT-secured VCDM credential. This is
+// display-only: after issuance the verified credential's own type claims are
+// authoritative (see buildOfferedCredentials).
+func credentialConfigurationTypeIdentity(config metadata.CredentialConfiguration) string {
+	if config.VerifiableCredentialType != "" {
+		return config.VerifiableCredentialType
+	}
+	if config.CredentialDefinition != nil {
+		return vcdm.TypeIdentity(config.CredentialDefinition.Context, config.CredentialDefinition.Type)
+	}
+	return ""
+}
+
 func convertClaimsToAttributes(claims []metadata.ClaimsDescription, locale string) []clientmodels.Attribute {
-	var attrs []clientmodels.Attribute
+	attrs := []clientmodels.Attribute{}
 	for _, claim := range claims {
 		displays := metadata.ToTranslateableList(claim.Display)
 		displayName := clientmodels.ResolvePtr(metadata.ConvertDisplayToTranslatedString(displays), locale)
@@ -424,14 +486,20 @@ func (client *Client) convertToTrustedParty(credentialIssuerMetadata *metadata.C
 	// TODO: we need to use the signed metadata here, so we can get the requestor data from our certificate (at least, everything that is missing in the metadata)
 	displays := metadata.ToTranslateableList(credentialIssuerMetadata.Display)
 
-	issuerLogoManager := client.Configuration.Storage.FileSystem().Issuers().LogoManager()
+	issuerLogoManager := client.Configuration.Storage.FileSystem().Issuers().ImageManager()
 	issuerImage := services.LoadResolvedLogo(issuerLogoManager,
 		metadata.LogoURIsByLanguage(credentialIssuerMetadata.Display), locale)
 
 	return &clientmodels.TrustedParty{
-		Id:       credentialIssuerMetadata.CredentialIssuer,
-		Name:     clientmodels.Resolve(metadata.ConvertDisplayToTranslatedString(displays), locale),
-		Image:    issuerImage,
+		Id:    credentialIssuerMetadata.CredentialIssuer,
+		Name:  clientmodels.Resolve(metadata.ConvertDisplayToTranslatedString(displays), locale),
+		Image: issuerImage,
+		// Deliberately false, unlike the per-credential issuer elsewhere. This
+		// party is built from the issuer's metadata document, which is fetched over
+		// TLS and is not signed: nothing binds this name or logo to the document
+		// signer whose certificate the credentials are checked against. Saying
+		// "verified" here would vouch for branding the wallet has not
+		// authenticated. The TODO above is what would change that.
 		Verified: false,
 	}
 }
@@ -502,8 +570,8 @@ func (client *Client) resolveCredentialMetadataFromVct(
 		if !ok {
 			continue
 		}
-		if config.Format != metadata.CredentialFormatIdentifier_SdJwtVc &&
-			config.Format != metadata.CredentialFormatIdentifier_SdJwtVc_Legacy {
+		// VCT type metadata only exists for the IETF SD-JWT VC data model.
+		if config.Format != metadata.CredentialFormatIdentifier_SdJwtVc {
 			continue
 		}
 		// vct can legally be a non-URL string identifier; if so, there's
@@ -536,7 +604,8 @@ func (client *Client) downloadLogos(
 	locale string,
 ) {
 	fs := client.Configuration.Storage.FileSystem()
-	services.FetchLogoIfMissing(ctx, fs.Issuers().LogoManager(), client.httpClient,
+	fetcher := services.ImageFetcher{HTTPClient: client.httpClient, AllowInsecureHTTP: client.allowInsecureHttp}
+	fetcher.FetchIfMissing(ctx, fs.Issuers().ImageManager(),
 		clientmodels.Resolve(metadata.LogoURIsByLanguage(issuerMetadata.Display), locale))
 
 	for _, configID := range offer.CredentialConfigurationIds {
@@ -544,7 +613,7 @@ func (client *Client) downloadLogos(
 		if !ok || config.CredentialMetadata == nil {
 			continue
 		}
-		services.FetchLogoIfMissing(ctx, fs.Credentials().LogoManager(), client.httpClient,
+		fetcher.FetchIfMissing(ctx, fs.Credentials().ImageManager(),
 			clientmodels.Resolve(metadata.LogoURIsByLanguage(config.CredentialMetadata.Display), locale))
 	}
 }

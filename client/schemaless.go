@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -16,13 +17,18 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 	locale := client.locale()
 	result := []*clientmodels.CredentialStoreItem{}
 
-	for _, cred := range irmaConfig.CredentialTypes {
+	snapshot := irmaConfig.Snapshot()
+	for _, cred := range snapshot.CredentialTypes {
 		if !cred.IsInCredentialStore {
+			continue
+		}
+		// Adding one would only lead to an issuer that no longer issues it.
+		if irmaConfig.CredentialTypeDeprecated(cred.Identifier()) {
 			continue
 		}
 
 		issuerId := cred.IssuerIdentifier()
-		issuer, ok := irmaConfig.Issuers[issuerId]
+		issuer, ok := snapshot.Issuers[issuerId]
 
 		if !ok {
 			return nil, fmt.Errorf("failed to get issuer info for %s", issuerId.String())
@@ -43,7 +49,8 @@ func (client *Client) GetCredentialStore() ([]*clientmodels.CredentialStoreItem,
 				ClaimPath:   []any{attr.ID},
 				DisplayName: dn,
 				Value: &clientmodels.AttributeValue{
-					Type: displayHintToAttributeType(attr.DisplayHint),
+					Type:        displayHintToAttributeType(attr.DisplayHint),
+					DisplayHint: displayHintPtr(attr.DisplayHint),
 				},
 			})
 		}
@@ -137,14 +144,15 @@ func createCredentialDescriptor(
 	locale string,
 ) (*clientmodels.CredentialDescriptor, error) {
 	id := attrs[0].Type.CredentialTypeIdentifier()
-	info, ok := irmaConfig.CredentialTypes[id]
+	snapshot := irmaConfig.Snapshot()
+	info, ok := snapshot.CredentialTypes[id]
 
 	if !ok {
 		return nil, fmt.Errorf("failed to find credential info for %s", id.String())
 	}
 
 	issuerId := info.IssuerIdentifier()
-	issuer := irmaConfig.Issuers[issuerId]
+	issuer := snapshot.Issuers[issuerId]
 	attributes := []clientmodels.Attribute{}
 
 	// only put the requested attributes in the descriptor
@@ -182,19 +190,30 @@ func createCredentialDescriptor(
 		Category:     category,
 		Image:        clientmodels.ImageFromFile(info.Logo(irmaConfig)),
 		Attributes:   attributes,
-		IssueURL:     issueURL,
+		IssueURL:     issueURLUnlessDeprecated(irmaConfig, id, issueURL),
 	}, nil
 }
 
+// issueURLUnlessDeprecated returns issueURL, or nil when the scheme no longer
+// issues the credential type: its issue URL can outlive the issuer behind it, as
+// iDIN's did. Without an issue URL the app offers no way to obtain it.
+func issueURLUnlessDeprecated(irmaConfig *irma.Configuration, id irma.CredentialTypeIdentifier, issueURL *string) *string {
+	if irmaConfig.CredentialTypeDeprecated(id) {
+		return nil
+	}
+	return issueURL
+}
+
 func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialTypeIdentifier, locale string) (*clientmodels.CredentialDescriptor, error) {
-	info, ok := irmaConfig.CredentialTypes[id]
+	snapshot := irmaConfig.Snapshot()
+	info, ok := snapshot.CredentialTypes[id]
 
 	if !ok {
 		return nil, fmt.Errorf("failed to find credential info for %s", id.String())
 	}
 
 	issuerId := info.IssuerIdentifier()
-	issuer := irmaConfig.Issuers[issuerId]
+	issuer := snapshot.Issuers[issuerId]
 	attributes := []clientmodels.Attribute{}
 
 	for _, at := range sortedAttributeTypes(info.AttributeTypes) {
@@ -219,23 +238,56 @@ func getCredentialDescriptor(irmaConfig *irma.Configuration, id irma.CredentialT
 		Category:     category,
 		Image:        clientmodels.ImageFromFile(info.Logo(irmaConfig)),
 		Attributes:   attributes,
-		IssueURL:     issueURL,
+		IssueURL:     issueURLUnlessDeprecated(irmaConfig, id, issueURL),
 	}, nil
 }
 
-func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.CredentialInfoList, locale string) ([]*clientmodels.Credential, error) {
+// credentialInfoListToSchemaless converts IRMA credential instances to the
+// schemaless client model. It is resilient by design: a single credential whose
+// type is no longer in the configuration, or that cannot be hashed, is isolated
+// as a ProblematicCredential (which still carries its storage hash, so it can be
+// deleted) instead of failing the whole list. One corrupt credential must never
+// blank the overview.
+func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.CredentialInfoList, locale string) ([]*clientmodels.Credential, []*clientmodels.ProblematicCredential) {
+	snapshot := irmaConfig.Snapshot()
 	result := []*clientmodels.Credential{}
 	intermediateResult := map[string]*clientmodels.Credential{}
+	problematic := []*clientmodels.ProblematicCredential{}
+	problematicByHash := map[string]*clientmodels.ProblematicCredential{}
+
+	// addProblematic records a credential that could not be loaded. When instanceKey
+	// is non-empty, instances of the same logical credential in different formats
+	// are merged into one entry (all their hashes kept, so all are deletable).
+	addProblematic := func(instanceKey string, format clientmodels.CredentialFormat, hash, credId, reason string) {
+		if instanceKey != "" {
+			if p, ok := problematicByHash[instanceKey]; ok {
+				p.CredentialInstanceIds[format] = hash
+				return
+			}
+		}
+		p := &clientmodels.ProblematicCredential{
+			CredentialInstanceIds: map[clientmodels.CredentialFormat]string{format: hash},
+			Reason:                reason,
+			CredentialId:          credId,
+		}
+		if instanceKey != "" {
+			problematicByHash[instanceKey] = p
+		}
+		problematic = append(problematic, p)
+	}
 
 	// loop over all credentials and immediately combine them when they're the same
 	// attributes + credential ID in different credential formats
 	for _, cred := range creds {
+		format := clientmodels.CredentialFormat(cred.CredentialFormat)
+		id := cred.Identifier()
+
 		instanceHash, err := hashAttributesAndCredType(cred)
 		if err != nil {
-			return nil, fmt.Errorf("failed to hash attributes and cred type: %w", err)
+			addProblematic("", format, cred.Hash, id.String(),
+				fmt.Sprintf("failed to hash attributes and cred type: %v", err))
+			continue
 		}
-
-		format := clientmodels.CredentialFormat(cred.CredentialFormat)
 
 		// if there's an existing instance we just add some format specific info
 		// and combine the two formats into a single credential result
@@ -247,15 +299,16 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 		} else
 		// if there's no existing one we create a new one
 		{
-			id := cred.Identifier()
-			info, ok := irmaConfig.CredentialTypes[id]
+			info, ok := snapshot.CredentialTypes[id]
 
 			if !ok {
-				return nil, fmt.Errorf("failed to find credential info for %s", id.String())
+				addProblematic(instanceHash, format, cred.Hash, id.String(),
+					fmt.Sprintf("unknown credential type %s", id.String()))
+				continue
 			}
 
 			issuerId := info.IssuerIdentifier()
-			issuer := irmaConfig.Issuers[issuerId]
+			issuer := snapshot.Issuers[issuerId]
 			attributes := []clientmodels.Attribute{}
 
 			for _, at := range sortedAttributeTypes(info.AttributeTypes) {
@@ -291,7 +344,8 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 				Attributes:          attributes,
 				Revoked:             cred.Revoked,
 				RevocationSupported: cred.RevocationSupported,
-				IssueURL:            issueURL,
+				IssueURL:            issueURLUnlessDeprecated(irmaConfig, cred.Identifier(), issueURL),
+				Deprecated:          irmaConfig.CredentialTypeDeprecated(cred.Identifier()),
 			}
 
 			issuanceDate := time.Time(cred.SignedOn).Unix()
@@ -308,40 +362,44 @@ func credentialInfoListToSchemaless(irmaConfig *irma.Configuration, creds irma.C
 		result = append(result, credential)
 	}
 
-	return result, nil
+	return result, problematic
 }
 
-func (client *Client) GetCredentials() ([]*clientmodels.Credential, error) {
+// GetCredentials returns every credential the wallet can render, plus a list of
+// the credentials it has stored but cannot load into a full Credential (see
+// ProblematicCredential — e.g. an SD-JWT-over-IRMA credential whose type was
+// dropped from its scheme). Both come from one pass, so they are a consistent snapshot, and
+// each problematic entry carries the storage hash(es) needed to delete it. A
+// single bad credential is never fatal; the error is reserved for a total EUDI
+// store-read failure, and even then the IRMA credentials that did load are
+// returned so a caller can surface the error without blanking the overview.
+func (client *Client) GetCredentials() ([]*clientmodels.Credential, []*clientmodels.ProblematicCredential, error) {
 	// Get IRMA + SDJWT-over-IRMA credentials, filter out keyshare credentials
 	creds := client.getIrmaCredentialInfoList()
 	creds = filterOutKeyshareCredentials(client.irmaClient.Configuration, creds)
 
-	irmaCreds, err := credentialInfoListToSchemaless(client.irmaClient.Configuration, creds, client.locale())
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert IRMA credentials to schemaless format: %v", err)
-	}
+	irmaCreds, problematic := credentialInfoListToSchemaless(client.irmaClient.Configuration, creds, client.locale())
 
 	// Get EUDI credentials and convert to the same format, then combine with IRMA credentials.
-	oidCreds, err := client.credentialService.GetCredentialMetadataList()
+	oidCreds, err := client.listEudiCredentials()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get OID4VCI credentials from storage: %v", err)
+		return irmaCreds, problematic, fmt.Errorf("failed to get OID4VCI credentials from storage: %v", err)
 	}
 
-	return append(irmaCreds, oidCreds...), nil
+	return append(irmaCreds, oidCreds...), problematic, nil
 }
 
 // getCredentialsIncludingKeyshare returns the same credentials as GetCredentials
 // but without filtering out keyshare credentials, so they can be considered for
-// disclosure during session permission flows.
+// disclosure during session permission flows. Problematic credentials are dropped
+// (they cannot be disclosed), but a single bad IRMA credential no longer fails the
+// whole set.
 func (client *Client) getCredentialsIncludingKeyshare() ([]*clientmodels.Credential, error) {
 	creds := client.getIrmaCredentialInfoList()
 
-	irmaCreds, err := credentialInfoListToSchemaless(client.irmaClient.Configuration, creds, client.locale())
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert IRMA credentials to schemaless format: %v", err)
-	}
+	irmaCreds, _ := credentialInfoListToSchemaless(client.irmaClient.Configuration, creds, client.locale())
 
-	oidCreds, err := client.credentialService.GetCredentialMetadataList()
+	oidCreds, err := client.listEudiCredentials()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get OID4VCI credentials from storage: %v", err)
 	}
@@ -352,7 +410,7 @@ func (client *Client) getCredentialsIncludingKeyshare() ([]*clientmodels.Credent
 // filterOutKeyshareCredentials removes credentials that are used for keyshare server enrollment.
 func filterOutKeyshareCredentials(conf *irma.Configuration, creds irma.CredentialInfoList) irma.CredentialInfoList {
 	keyshareCredTypes := make(map[irma.CredentialTypeIdentifier]struct{})
-	for _, scheme := range conf.SchemeManagers {
+	for _, scheme := range conf.Snapshot().SchemeManagers {
 		if scheme.KeyshareAttribute != "" {
 			credType := irma.NewAttributeTypeIdentifier(scheme.KeyshareAttribute).CredentialTypeIdentifier()
 			keyshareCredTypes[credType] = struct{}{}
@@ -379,11 +437,18 @@ func displayHintToAttributeType(s string) clientmodels.AttributeType {
 	return result
 }
 
+func displayHintPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 // buildAttributeValue creates an AttributeValue with the value in the correct field
 // based on the attribute's display hint.
 func buildAttributeValue(displayHint string, rawValue *irma.TranslatedString) *clientmodels.AttributeValue {
 	attrType := displayHintToAttributeType(displayHint)
-	val := &clientmodels.AttributeValue{Type: attrType}
+	val := &clientmodels.AttributeValue{Type: attrType, DisplayHint: displayHintPtr(displayHint)}
 	if rawValue == nil {
 		return val
 	}
@@ -394,6 +459,7 @@ func buildAttributeValue(displayHint string, rawValue *irma.TranslatedString) *c
 	switch attrType {
 	case clientmodels.AttributeType_Base64Image:
 		val.Base64Image = &s
+		val.SetImageMimeType()
 	case clientmodels.AttributeType_Bool:
 		switch strings.ToLower(s) {
 		case "yes":
@@ -544,4 +610,20 @@ func sortedAttributeTypes(attrs []*irma.AttributeType) []*irma.AttributeType {
 		return 0
 	})
 	return sorted
+}
+
+// listEudiCredentials renders every stored OpenID4VC credential, across formats.
+// Each format lists its own storage; the union is ordered by format so the
+// result is stable across calls.
+func (client *Client) listEudiCredentials() ([]*clientmodels.Credential, error) {
+	formats := slices.Sorted(maps.Keys(client.credentialFormats))
+	var result []*clientmodels.Credential
+	for _, format := range formats {
+		creds, err := client.credentialFormats[format].Store.List()
+		if err != nil {
+			return nil, fmt.Errorf("failed to list %s credentials: %w", format, err)
+		}
+		result = append(result, creds...)
+	}
+	return result, nil
 }

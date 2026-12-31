@@ -71,7 +71,7 @@ func TimestampRequest(message string, sigs []*big.Int, disclosed [][]*big.Int, n
 
 		// Determine timestamp server that should be used
 		schemeId := meta.CredentialType().SchemeManagerIdentifier()
-		tss := conf.SchemeManagers[schemeId].TimestampServer
+		tss := conf.Snapshot().SchemeManagers[schemeId].TimestampServer
 		if tss == "" {
 			return nil, "", errors.Errorf("No timestamp server specified in scheme %s", schemeId.String())
 		}
@@ -111,7 +111,11 @@ func (sm *SignedMessage) VerifyTimestamp(message string, conf *Configuration) er
 	for i, proof := range sm.Signature {
 		proofd := proof.(*gabi.ProofD)
 		sigs[i] = proofd.A
-		ct := MetadataFromInt(proofd.ADisclosed[1], conf).CredentialType()
+		metadata, err := metadataAttribute(proofd, conf)
+		if err != nil {
+			return err
+		}
+		ct := metadata.CredentialType()
 		if ct == nil {
 			return errors.New("Cannot verify timestamp: signature contains attributes from unknown credential type")
 		}

@@ -354,7 +354,7 @@ func doChainedSessions(
 
 	requestorServer := StartRequestorServer(t, buildConfig)
 	defer requestorServer.Stop()
-	nextServer := StartNextRequestServer(t, &buildConfig.JwtRSAPrivateKey.PublicKey, buildConfig.IrmaConfiguration.CredentialTypes, id, cred)
+	nextServer := StartNextRequestServer(t, &buildConfig.JwtRSAPrivateKey.PublicKey, buildConfig.IrmaConfiguration.Snapshot().CredentialTypes, id, cred)
 	defer func() {
 		_ = nextServer.Close()
 	}()
@@ -389,7 +389,7 @@ func doUnauthorizedChainedSession(
 
 	requestorServer := StartRequestorServer(t, buildConfig)
 	defer requestorServer.Stop()
-	nextServer := StartNextRequestServer(t, &buildConfig.JwtRSAPrivateKey.PublicKey, buildConfig.IrmaConfiguration.CredentialTypes, id, cred)
+	nextServer := StartNextRequestServer(t, &buildConfig.JwtRSAPrivateKey.PublicKey, buildConfig.IrmaConfiguration.Snapshot().CredentialTypes, id, cred)
 	defer func() {
 		_ = nextServer.Close()
 	}()
@@ -426,7 +426,7 @@ func doNonRequestorChainedSessions(
 	require.IsType(t, IrmaServerConfiguration, conf)
 	irmaServer := StartIrmaServer(t, conf.(func() *server.Configuration)())
 	defer irmaServer.Stop()
-	nextServer := StartNextRequestServer(t, &irmaServer.conf.JwtRSAPrivateKey.PublicKey, irmaServer.conf.IrmaConfiguration.CredentialTypes, id, cred)
+	nextServer := StartNextRequestServer(t, &irmaServer.conf.JwtRSAPrivateKey.PublicKey, irmaServer.conf.IrmaConfiguration.Snapshot().CredentialTypes, id, cred)
 	defer func() {
 		_ = nextServer.Close()
 	}()

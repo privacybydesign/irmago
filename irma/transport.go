@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-errors/errors"
 	"github.com/hashicorp/go-retryablehttp"
@@ -43,8 +45,6 @@ var HTTPHeaders = map[string]http.Header{}
 // Logger is used for logging. If not set, init() will initialize it to logrus.StandardLogger().
 var Logger *logrus.Logger
 
-var transportlogger *log.Logger
-
 var tlsClientConfig *tls.Config
 
 func init() {
@@ -58,6 +58,12 @@ func init() {
 }
 
 func SetLogger(logger *logrus.Logger) {
+	// A server calls this each time it starts, mostly with the logger that is already set, while
+	// other goroutines are logging. Then we write nothing, as that would be a data race.
+	// Setting another logger is only safe before anything else runs.
+	if Logger == logger && gabi.Logger == logger && common.Logger == logger && revocation.Logger == logger {
+		return
+	}
 	Logger = logger
 	gabi.Logger = Logger
 	common.Logger = Logger
@@ -73,6 +79,8 @@ func SetTLSClientConfig(config *tls.Config) {
 
 // NewHTTPTransport returns a new HTTPTransport.
 func NewHTTPTransport(serverURL string, forceHTTPS bool) *HTTPTransport {
+	// Not a package variable: transports are made by several goroutines at once
+	var transportlogger *log.Logger
 	if Logger.IsLevelEnabled(logrus.TraceLevel) {
 		transportlogger = log.New(Logger.WriterLevel(logrus.TraceLevel), "transport: ", 0)
 	} else {
@@ -84,8 +92,11 @@ func NewHTTPTransport(serverURL string, forceHTTPS bool) *HTTPTransport {
 	}
 
 	// Create a transport that dials with a SIGPIPE handler (which is only active on iOS).
-	// The settings are inspired on the defaults of http.DefaultTransport.
+	// The settings are inspired on the defaults of http.DefaultTransport, including its
+	// Proxy: outbound requests honour the HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment
+	// variables, as the rest of irmago already does through http.DefaultTransport.
 	innerTransport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
 		TLSClientConfig:       tlsClientConfig,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -212,7 +223,7 @@ func (transport *HTTPTransport) request(
 	contenttype string,
 ) (response *http.Response, err error) {
 	u := transport.Server + url
-	if common.ForceHTTPS && transport.ForceHTTPS && !strings.HasPrefix(u, "https") {
+	if common.ForceHTTPS.Load() && transport.ForceHTTPS && !strings.HasPrefix(u, "https") {
 		return nil, &SessionError{ErrorType: ErrorHTTPS, Err: errors.New("remote server does not use https")}
 	}
 
@@ -300,13 +311,24 @@ func (transport *HTTPTransport) jsonRequest(url string, method string, result an
 		apierr := &RemoteError{}
 		err = transport.unmarshal(body, apierr)
 		if err != nil || apierr.ErrorName == "" { // Not an ApiErrorMessage
-			return &SessionError{ErrorType: ErrorServerResponse, Err: err, RemoteStatus: res.StatusCode}
+			// Don't report the unmarshal error: it only describes how the body failed
+			// to decode (e.g. "cbor: cannot unmarshal negative integer into Go value of
+			// type irma.RemoteError" for a plain 404 body on a binary transport), which
+			// hides the status that actually explains the failure. See issue #695.
+			return &SessionError{
+				ErrorType:    ErrorServerResponse,
+				Err:          unexpectedResponseError(res.StatusCode, body),
+				RemoteStatus: res.StatusCode,
+			}
 		}
 		transport.log("error", apierr, false)
 		return &SessionError{ErrorType: ErrorApi, RemoteStatus: res.StatusCode, RemoteError: apierr}
 	}
 
-	transport.log("response", body, transport.Binary)
+	// As server.LogMiddleware: such a response may contain personal data or a token
+	if !strings.Contains(res.Header.Get("Cache-Control"), "no-store") {
+		transport.log("response", body, transport.Binary)
+	}
 	if result == nil { // caller doesn't care about server response
 		return nil
 	}
@@ -320,6 +342,46 @@ func (transport *HTTPTransport) jsonRequest(url string, method string, result an
 	}
 
 	return nil
+}
+
+// unexpectedResponseError describes a response other than 200 or 204 whose body
+// is not a RemoteError, in terms of the HTTP status and a short excerpt of the
+// body.
+func unexpectedResponseError(status int, body []byte) error {
+	if snippet := bodySnippet(body); snippet != "" {
+		return errors.Errorf("unexpected response, status %d: %s", status, snippet)
+	}
+	return errors.Errorf("unexpected response, status %d", status)
+}
+
+// bodySnippet returns the first bodySnippetLength characters of body, with
+// whitespace collapsed and unprintable characters (which a CBOR or otherwise
+// binary body consists of) dropped, so that it is safe to put in an error
+// message. It returns the empty string if nothing printable is left.
+func bodySnippet(body []byte) string {
+	const bodySnippetLength = 100
+
+	// Cap the input first: strings.Map, strings.Fields and []rune over a large
+	// body allocate several multiples of its size to produce at most
+	// bodySnippetLength runes. A UTF-8 rune is at most 4 bytes, so this is enough
+	// input for the snippet in practice; a body whose printable characters are
+	// sparsely spread beyond the cap yields a shorter one, which is fine.
+	if len(body) > 4*bodySnippetLength {
+		body = body[:4*bodySnippetLength]
+	}
+
+	printable := strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, string(body))
+
+	snippet := strings.Join(strings.Fields(printable), " ")
+	if runes := []rune(snippet); len(runes) > bodySnippetLength {
+		snippet = strings.TrimSpace(string(runes[:bodySnippetLength])) + "..."
+	}
+	return snippet
 }
 
 func (transport *HTTPTransport) GetBytes(url string) ([]byte, error) {

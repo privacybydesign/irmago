@@ -309,7 +309,7 @@ func testChainedSession(
 
 	nextServer := StartNextRequestServer(t,
 		&buildConfig.JwtRSAPrivateKey.PublicKey,
-		buildConfig.IrmaConfiguration.CredentialTypes,
+		buildConfig.IrmaConfiguration.Snapshot().CredentialTypes,
 		irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.studentID"),
 		irma.NewCredentialTypeIdentifier("irma-demo.MijnOverheid.fullName"),
 	)

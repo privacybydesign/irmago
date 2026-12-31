@@ -1,11 +1,19 @@
 package sdjwtvc
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
 	"testing"
 	"time"
 
-	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/lestrrat-go/jwx/v4/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 	"github.com/privacybydesign/irmago/eudi/credentials/statuslist"
+	"github.com/privacybydesign/irmago/eudi/didjwk"
 	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
 	"github.com/privacybydesign/irmago/eudi/sdjwt"
 	"github.com/privacybydesign/irmago/eudi/sdjwt/sdjwttest"
@@ -21,7 +29,6 @@ import (
 // - [x] issuer signed jwt with key binding jwt
 // - [x] typ in issuer signed jwt is not vc+sd-jwt or dc+sd-jwt
 // - [x] invalid sd-jwt (missing trailing ~)
-// - [x] iss link missing
 // - [x] valid self-signed x509 certificate that doesn't match a trusted certificate
 // - [x] missing vct link
 // - [x] clock.now + skew is before iat
@@ -30,11 +37,15 @@ import (
 // - [x] empty but not missing _sd field
 // - [x] unsupported _sd_alg
 // - [x] failing to get issuer metadata fails the verification
-// - [x] no iss value provided
 // - [x] invalid disclosures (different than in _sd field)
+// - [x] iss claim that is not a URI SAN of the x5c end-entity certificate
+// - [x] iss claim missing and an x5c end-entity certificate without a URI SAN
+// - [x] iss claim missing on the kid path, where no certificate can supply the issuer
 
 // success for
 // - [x] iss link is non-https, but is accepted (for testing purposes)
+// - [x] iss claim missing entirely (OPTIONAL claim; Issuer stays nil)
+// - [x] sub claim missing entirely (OPTIONAL claim; Subject stays nil)
 // - [x] missing _sd_alg claim, falls back to sha-256
 // - [x] valid SD-JWT, no disclosures, no KB-JWT
 // - [x] valid SD-JWT, with disclosures, no KB-JWT
@@ -47,6 +58,9 @@ import (
 // - [x] clock.now - 1 minute is before iat (valid because of skew)
 // - [x] clock.now - 1 minute is before nbf (valid because of skew)
 // - [x] clock.now + 1 minute is after exp (valid because of skew)
+// - [x] iss claim present: it is the resolved issuer identifier
+// - [x] iss claim missing: the certificate's URI SAN is the resolved issuer identifier
+// - [x] kid path with a did:jwk iss: the DID is the resolved issuer identifier
 
 func Test_HolderVerificationProcessor_InvalidJwtForIssuerSignedJwt_Fails(t *testing.T) {
 	sdJwt := SdJwtVc("slkjfaslkgdjaglj")
@@ -68,9 +82,33 @@ func Test_HolderVerificationProcessor_IssuerSignedJwt_WithKeyBindingJwt_Fails(t 
 	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
 
 	holderVerifier := NewHolderVerificationProcessor(context)
+	_, err := holderVerifier.ParseAndVerifySdJwtVc(createTestSdJwtVcKb(t, newWorkingSdJwtVcKbTestConfig()))
+
+	require.ErrorContains(t, err, "holder should not receive one from the issuer")
+}
+
+// vc+sd-jwt was the SD-JWT VC typ until November 2024 and now means an
+// SD-JWT-secured W3C VCDM credential, so an SD-JWT VC signed with it is
+// refused, although draft-ietf-oauth-sd-jwt-vc-13 §3.2.1 recommends accepting
+// it for a transitional period.
+// RFC 7515 §4.1.9: the typ is a media type, so the application/ form and any
+// capitalization of dc+sd-jwt are accepted.
+func Test_HolderVerificationProcessor_TypComparedAsMediaType(t *testing.T) {
+	for _, typ := range []string{"application/dc+sd-jwt", "DC+SD-JWT"} {
+		t.Run(typ, func(t *testing.T) {
+			noErrorTestCaseHolder(t, newWorkingSdJwtVcTestConfig().withTypHeader(typ), "typ "+typ)
+		})
+	}
+	errorTestCaseHolder(t, newWorkingSdJwtVcTestConfig().withTypHeader("application/vc+sd-jwt"), "invalid 'typ' header")
+}
+
+func Test_HolderVerificationProcessor_LegacyVcSdJwtTyp_Fails(t *testing.T) {
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+
+	holderVerifier := NewHolderVerificationProcessor(context)
 	_, err := holderVerifier.ParseAndVerifySdJwtVc(SdJwtVcKb(validSdJwtVc_VcTypHeader_WithKbJwt))
 
-	require.Error(t, err, "failed to parse JWT: jwt.Parse: failed to parse token: jws.Verify: key provider 0 failed: invalid 'typ' header: jwt")
+	require.ErrorContains(t, err, "invalid 'typ' header: vc+sd-jwt")
 }
 
 func Test_HolderVerificationProcessor_IssuerSignedJwt_WithInvalidTypHeader_Fails(t *testing.T) {
@@ -82,13 +120,34 @@ func Test_HolderVerificationProcessor_IssuerSignedJwt_WithInvalidTypHeader_Fails
 	require.Error(t, err, "failed to parse JWT: jwt.Parse: failed to parse token: jws.Verify: key provider 0 failed: invalid 'typ' header: jwt")
 }
 
-func Test_HolderVerificationProcessor_BothX5cAndKidHeaders_Fails(t *testing.T) {
-	// A JWT carrying both x5c and kid must be rejected: if both were accepted the kid
-	// branch would overwrite the x5c key provider and the X.509 trust/CRL check would be
-	// silently skipped, allowing a forged credential to verify against the kid-resolved key.
-	bothKeyReferences := newWorkingSdJwtVcTestConfig().
-		withKidHeader("did:jwk:attacker#0")
-	errorTestCaseHolder(t, bothKeyReferences, "both 'x5c' and 'kid' headers are present")
+// The EUDI reference issuer (v0.11.0) sends kid next to x5c. The x5c chain decides.
+func Test_HolderVerificationProcessor_BothX5cAndKidHeaders_VerifiesAgainstX5c(t *testing.T) {
+	noErrorTestCaseHolder(t, newWorkingSdJwtVcTestConfig().withKidHeader("did:jwk:attacker#0"), "x5c with kid")
+}
+
+// Signed by the key the kid names, with an iss to match, so only the x5c chain can refuse it.
+func Test_HolderVerificationProcessor_BothX5cAndKidHeaders_SignedByKidKey_Fails(t *testing.T) {
+	attackerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	pubJwk, err := jwk.Import[jwk.Key](attackerKey.Public())
+	require.NoError(t, err)
+	doc, err := (&didjwk.DocumentBuilder{}).FromJwk(pubJwk)
+	require.NoError(t, err)
+
+	forged := newWorkingSdJwtVcTestConfig().
+		withIssuerPrivateKey(attackerKey).
+		withIssuerUrl(doc.ID, false).
+		withKidHeader(doc.ID + "#0")
+	sdjwtvc := createTestSdJwtVc(t, forged)
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+	_, err = NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.Error(t, err)
+
+	// Without an iss there is no SAN check, so only the signature check can refuse it.
+	forged.issuerUrl = nil
+	sdjwtvc = createTestSdJwtVc(t, forged)
+	_, err = NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.ErrorContains(t, err, "failed to parse JWT")
 }
 
 func Test_HolderVerificationProcessor_InvalidSdJwtVc_MissingTrailingTilde_Fails(t *testing.T) {
@@ -99,10 +158,217 @@ func Test_HolderVerificationProcessor_InvalidSdJwtVc_MissingTrailingTilde_Fails(
 	require.Error(t, err)
 }
 
-func Test_HolderVerificationProcessor_MissingIssuerUrl_Fails(t *testing.T) {
-	missingIssuerUrl := newWorkingSdJwtVcTestConfig()
-	missingIssuerUrl.issuerUrl = nil
-	errorTestCaseHolder(t, missingIssuerUrl, "missing iss field")
+// ─── optional iss / sub ──────────────────────────────────────────────────────
+// draft-ietf-oauth-sd-jwt-vc makes both `iss` and `sub` OPTIONAL: `iss` may be
+// conveyed by other means (here: the x5c end-entity certificate), and `sub` is
+// only a hint. Both are therefore modelled as pointers, and absence must be
+// preserved as nil rather than collapsed into "".
+
+func Test_HolderVerificationProcessor_MissingIssuerUrl_Succeeds_IssuerIsNil(t *testing.T) {
+	config := newWorkingSdJwtVcTestConfig()
+	config.issuerUrl = nil
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+
+	verified, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.NoError(t, err, "iss is optional when the issuer is conveyed by the x5c certificate")
+	require.Nil(t, verified.IssuerSignedJwtPayload.Issuer, "an absent iss must stay absent, not become an empty string")
+}
+
+func Test_HolderVerificationProcessor_IssuerUrlPresent_IssuerIsSet(t *testing.T) {
+	config := newWorkingSdJwtVcTestConfig()
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+
+	verified, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.NoError(t, err)
+	require.NotNil(t, verified.IssuerSignedJwtPayload.Issuer)
+	require.Equal(t, "https://openid4vc.staging.yivi.app", *verified.IssuerSignedJwtPayload.Issuer)
+}
+
+// ─── issuer identifier resolution ────────────────────────────────────────────
+// Whoever consumes a verified credential needs an issuer to attribute it to, even
+// though `iss` is OPTIONAL. VerifiedSdJwtVc.IssuerIdentifier carries that identity,
+// resolved per draft-ietf-oauth-sd-jwt-vc §2.5: `iss` when present, otherwise the
+// subject of the x5c end-entity certificate. Verification fails when neither is
+// available, so the identifier is never empty on success.
+
+func Test_HolderVerificationProcessor_IssPresent_IssuerIdentifierIsIss(t *testing.T) {
+	config := newWorkingSdJwtVcTestConfig() // iss == the certificate's URI SAN
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+
+	verified, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.NoError(t, err)
+	require.Equal(t, "https://openid4vc.staging.yivi.app", verified.IssuerIdentifier)
+}
+
+func Test_HolderVerificationProcessor_MissingIss_IssuerIdentifierFromCertificateUriSan(t *testing.T) {
+	config := newWorkingSdJwtVcTestConfig()
+	config.issuerUrl = nil
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+
+	verified, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.NoError(t, err, "iss is optional when the issuer is conveyed by the x5c certificate")
+	require.Equal(t, "https://openid4vc.staging.yivi.app", verified.IssuerIdentifier,
+		"an absent iss falls back to the URI SAN of the end-entity certificate")
+	require.Nil(t, verified.IssuerSignedJwtPayload.Issuer,
+		"the resolved identifier must not be written back into the claim set")
+}
+
+func Test_HolderVerificationProcessor_IssNotInCertificateSans_Fails(t *testing.T) {
+	// An issuer holding a certificate trusted for one identity must not be able to
+	// issue credentials in the name of another.
+	config := newWorkingSdJwtVcTestConfig().
+		withIssuerUrl("https://attacker.example.com", false)
+
+	errorTestCaseHolder(t, config, "is not a SAN of the issuer certificate")
+}
+
+func Test_HolderVerificationProcessor_MissingIss_CertificateWithoutUriSan_Fails(t *testing.T) {
+	// Neither source of identity is available: no iss claim, and an end-entity
+	// certificate that carries no URI SAN to fall back to.
+	config, context := newGeneratedIssuerConfig(t, "issuer.example.com", testdata.PkiOption_MissingUriSan|testdata.PkiOption_MissingDnsSan)
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+
+	_, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.ErrorContains(t, err, "failed to obtain issuer URL from certificate")
+}
+
+func Test_HolderVerificationProcessor_GeneratedCertificateWithUriSan_ResolvesIssuerIdentifier(t *testing.T) {
+	// Control for the test above: the same generated PKI, but with the URI SAN in
+	// place, resolves the issuer identifier instead of failing.
+	config, context := newGeneratedIssuerConfig(t, "issuer.example.com", testdata.PkiOption_None)
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+
+	verified, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.NoError(t, err)
+	require.Equal(t, "https://issuer.example.com", verified.IssuerIdentifier)
+}
+
+func Test_HolderVerificationProcessor_KidHeader_IssuerIdentifierIsIss(t *testing.T) {
+	// On the kid path there is no certificate, so iss is the only source of identity —
+	// here a did:jwk, which is also what the signing key is resolved from.
+	config, context, did := newDidJwkIssuerConfig(t)
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+
+	verified, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.NoError(t, err)
+	require.Equal(t, did, verified.IssuerIdentifier)
+}
+
+func Test_HolderVerificationProcessor_KidHeaderWithoutIss_Fails(t *testing.T) {
+	// Same credential as the test above with only the iss claim dropped. Without a
+	// certificate to fall back to there is no identity left, and the credential is in
+	// fact already rejected during signature verification, because DidKeyProvider
+	// resolves the signing key from iss too — the explicit check in
+	// parseAndVerifyIssuerSignedJwt guards the case defensively.
+	config, context, _ := newDidJwkIssuerConfig(t)
+	config.issuerUrl = nil
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+
+	_, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.Error(t, err)
+}
+
+// newDidJwkIssuerConfig builds a working SD-JWT VC config signed on the kid path: no
+// x5c header, and an iss claim holding the did:jwk that the issuer test key derives to.
+// It returns the config, a verification context for it, and that DID. The context
+// carries no trust anchors, because on the kid path the signing key comes from the DID
+// itself and the X.509 material is never consulted.
+func newDidJwkIssuerConfig(t *testing.T) (*testSdJwtVcConfig, SdJwtVcVerificationContext, string) {
+	issuerKey, err := readTestIssuerPrivateKey()
+	require.NoError(t, err)
+
+	pubJwk, err := jwk.Import[jwk.Key](issuerKey.Public())
+	require.NoError(t, err)
+	doc, err := (&didjwk.DocumentBuilder{}).FromJwk(pubJwk)
+	require.NoError(t, err)
+
+	config := newWorkingSdJwtVcTestConfig().
+		withIssuerUrl(doc.ID, false).
+		withKidHeader(doc.ID + "#0")
+	config.x5cHeader = nil
+
+	context := SdJwtVcVerificationContext{
+		X509VerificationContext: &eudi_jwt.StaticVerificationContext{},
+		Clock:                   eudi_jwt.NewSystemClock(),
+		JwtVerifier:             sdjwt.NewJwxJwtVerifier(),
+	}
+
+	return config, context, doc.ID
+}
+
+// newGeneratedIssuerConfig builds a working SD-JWT VC config signed by a freshly
+// generated end-entity certificate for hostname, together with a verification context
+// that trusts that certificate's chain. opts is forwarded to the certificate
+// generation, so a test can ask for an issuer certificate that deliberately lacks a
+// URI SAN. The `iss` claim is left out, since a generated certificate never matches
+// the shared test fixture's iss; a caller that wants one sets it to a URI SAN of the
+// generated certificate.
+func newGeneratedIssuerConfig(t *testing.T, hostname string, opts testdata.PkiGenerationOptions) (*testSdJwtVcConfig, SdJwtVcVerificationContext) {
+	_, rootCert, caKeys, caCerts, _ := testdata.CreateTestPkiHierarchy(
+		t, testdata.CreateDistinguishedName("ROOT CERT"), 1, testdata.PkiOption_None, nil)
+	issuerKey, issuerCert, _ := testdata.CreateEndEntityCertificate(
+		t, testdata.CreateDistinguishedName(hostname), hostname, caCerts[0], caKeys[0], "", opts)
+
+	x5c, err := utils.ConvertPemCertificateChainToX5cFormat([]*x509.Certificate{issuerCert})
+	require.NoError(t, err)
+
+	config := newWorkingSdJwtVcTestConfig().withIssuerPrivateKey(issuerKey)
+	config.x5cHeader = x5c
+	config.issuerUrl = nil
+
+	roots := x509.NewCertPool()
+	roots.AddCert(rootCert)
+	intermediates := x509.NewCertPool()
+	intermediates.AddCert(caCerts[0])
+
+	context := SdJwtVcVerificationContext{
+		X509VerificationContext: &eudi_jwt.StaticVerificationContext{
+			VerifyOpts: x509.VerifyOptions{
+				Roots:         roots,
+				Intermediates: intermediates,
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			},
+		},
+		Clock:       eudi_jwt.NewSystemClock(),
+		JwtVerifier: sdjwt.NewJwxJwtVerifier(),
+	}
+
+	return config, context
+}
+
+func Test_HolderVerificationProcessor_MissingSubject_SubjectIsNil(t *testing.T) {
+	config := newWorkingSdJwtVcTestConfig() // no sub claim
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+
+	verified, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.NoError(t, err)
+	require.Nil(t, verified.IssuerSignedJwtPayload.Subject)
+}
+
+func Test_HolderVerificationProcessor_SubjectPresent_SubjectIsSet(t *testing.T) {
+	config := newWorkingSdJwtVcTestConfig().withSubject("urn:example:holder-42")
+
+	sdjwtvc := createTestSdJwtVc(t, config)
+	context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+
+	verified, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+	require.NoError(t, err)
+	require.NotNil(t, verified.IssuerSignedJwtPayload.Subject)
+	require.Equal(t, "urn:example:holder-42", *verified.IssuerSignedJwtPayload.Subject)
 }
 
 func Test_HolderVerificationProcessor_ValidButUntrusted_SelfSigned_X509Cert_Fails(t *testing.T) {
@@ -183,16 +449,54 @@ func Test_HolderVerificationProcessor_VerificationIsBeforeNotBefore_Fails(t *tes
 	require.Error(t, err)
 }
 
-func Test_HolderVerificationProcessor_EmptyButNotMissingSdField_Fails(t *testing.T) {
+// SD-JWT VC keeps iss, nbf, exp, cnf, vct, vct#integrity and status out of the
+// Disclosures (draft-ietf-oauth-sd-jwt-vc-13 §3.2.2.2); a credential that
+// discloses one is rejected.
+func Test_HolderVerificationProcessor_DisclosedNonDisclosableClaim_Fails(t *testing.T) {
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{"exp", int64(1945394126)},
+		{"nbf", int64(50)},
+		{"status", map[string]any{"status_list": map[string]any{"idx": 0, "uri": "https://issuer.example/status"}}},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			disclosure, err := sdjwt.NewDisclosureContent(tc.key, tc.value)
+			require.NoError(t, err)
+			disclosures := []sdjwt.DisclosureContent{disclosure}
+			config := newWorkingSdJwtVcTestConfig().
+				withExpiryTime(nil).
+				withNotBefore(nil).
+				withSdClaims(disclosures, iana.SHA256).
+				withDisclosures(disclosures)
+			errorTestCaseHolder(t, config, fmt.Sprintf("claim %q is selectively disclosable", tc.key))
+		})
+	}
+}
+
+// SD-JWT VC has the issuer leave out an empty _sd, but an empty array discloses
+// nothing, so the wallet accepts it (RFC 9901 §4.2.4.1 allows it).
+func Test_HolderVerificationProcessor_EmptyButNotMissingSdField_Succeeds(t *testing.T) {
 	emptyNotMissingSdField := newWorkingSdJwtVcTestConfig().
 		withSdClaims([]sdjwt.DisclosureContent{}, iana.SHA256).
 		withDisclosures([]sdjwt.DisclosureContent{})
-	errorTestCaseHolder(t, emptyNotMissingSdField, "failed to parse sd field: when the _sd field is present it may not be empty")
+	noErrorTestCaseHolder(t, emptyNotMissingSdField, "an empty _sd array is accepted")
 }
 
 func Test_HolderVerificationProcessor_UnsupportedSdAlg_Fails(t *testing.T) {
 	wrongSdAlgField := newWorkingSdJwtVcTestConfig().withSdAlg("SHA-null")
 	errorTestCaseHolder(t, wrongSdAlgField, "unsupported _sd_alg: SHA-null")
+}
+
+func Test_HolderVerificationProcessor_TruncatedSdAlg_Fails(t *testing.T) {
+	disclosures, err := sdjwt.MultipleNewDisclosureContents(map[string]string{"email": "test@gmail.com"})
+	require.NoError(t, err)
+	truncated := newWorkingSdJwtVcTestConfig().
+		withSdAlg(iana.SHA256_64).
+		withSdClaims(disclosures, iana.SHA256_64).
+		withDisclosures(disclosures)
+	errorTestCaseHolder(t, truncated, "unsupported _sd_alg: sha-256-64")
 }
 
 func Test_HolderVerificationProcessor_ValidSdJwtVc_NoDisclosures_NoKbJwt_Succeeds(t *testing.T) {
@@ -223,6 +527,24 @@ func Test_HolderVerificationProcessor_StatusClaim_RoundtripsThroughPayload(t *te
 	require.NotNil(t, verified.IssuerSignedJwtPayload.Status.StatusList)
 	require.Equal(t, "https://issuer.example/sl/1", verified.IssuerSignedJwtPayload.Status.StatusList.URI)
 	require.Equal(t, uint64(42), verified.IssuerSignedJwtPayload.Status.StatusList.Index)
+}
+
+// The status claim is read by the same parser as for SD-JWT-secured VCDM, so
+// both formats accept and refuse the same claims.
+func Test_HolderVerificationProcessor_StatusClaim_Malformed_Rejected(t *testing.T) {
+	for name, statusList := range map[string]map[string]any{
+		"fractional idx": {"idx": 1.5, "uri": "https://issuer.example/sl/1"},
+		"empty uri":      {"idx": 1, "uri": ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := newWorkingSdJwtVcTestConfig().withRawStatusClaim(map[string]any{"status_list": statusList})
+			sdjwtvc := createTestSdJwtVc(t, config)
+			context := CreateDefaultVerificationContext(testdata.SdJwtVc_IssuerCert_openid4vc_staging_yivi_app_Bytes)
+
+			_, err := NewHolderVerificationProcessor(context).ParseAndVerifySdJwtVc(SdJwtVcKb(sdjwtvc))
+			require.ErrorContains(t, err, "failed to parse status claim")
+		})
+	}
 }
 
 func Test_HolderVerificationProcessor_StatusClaim_AbsentLeavesPayloadStatusNil(t *testing.T) {
@@ -378,6 +700,49 @@ func Test_HolderVerificationProcessor_Valid_X509Chain_Succeeds(t *testing.T) {
 		IssUrl:                         "https://irma.app",
 		ShouldFail:                     false,
 	})
+}
+
+func Test_HolderVerificationProcessor_IntermediateInX5cHeader_OnlyRootTrusted_Succeeds(t *testing.T) {
+	x5c, root := splitIrmaAppChainIntoX5cAndRoot(t)
+	runCertChainTestCase(t, x509TestConfig{
+		IssuerCert:                     x5c,
+		VerifierTrustedIssuerCertChain: root,
+		IssUrl:                         "https://irma.app",
+		ShouldFail:                     false,
+	})
+}
+
+func Test_HolderVerificationProcessor_IntermediateInX5cHeader_UnrelatedRootTrusted_Fails(t *testing.T) {
+	x5c, _ := splitIrmaAppChainIntoX5cAndRoot(t)
+	runCertChainTestCase(t, x509TestConfig{
+		IssuerCert:                     x5c,
+		VerifierTrustedIssuerCertChain: testdata.IssuerCert_openid4vc_staging_yivi_app_Bytes,
+		IssUrl:                         "https://irma.app",
+		ShouldFail:                     true,
+	})
+}
+
+// splitIrmaAppChainIntoX5cAndRoot returns the irma.app leaf followed by its intermediate CA (in x5c order) and,
+// separately, the root CA, all PEM encoded. The intermediate CA has no key usage extension, like many real CAs.
+func splitIrmaAppChainIntoX5cAndRoot(t *testing.T) (x5c []byte, root []byte) {
+	leaf, err := utils.ParsePemCertificateChain(testdata.IssuerCert_irma_app_Bytes)
+	require.NoError(t, err)
+	require.Len(t, leaf, 1)
+
+	// The chain file holds the intermediate CA first, then the root CA
+	chain, err := utils.ParsePemCertificateChain(testdata.IssuerCertChain_irma_app_Bytes)
+	require.NoError(t, err)
+	require.Len(t, chain, 2)
+
+	toPem := func(certs ...*x509.Certificate) []byte {
+		var out []byte
+		for _, c := range certs {
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+		}
+		return out
+	}
+
+	return toPem(leaf[0], chain[0]), toPem(chain[1])
 }
 
 func Test_HolderVerificationProcessor_VerificationMinusOneMinuteIsBeforeIat_GivenClockSkew_Success(t *testing.T) {

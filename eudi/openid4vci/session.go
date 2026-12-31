@@ -8,11 +8,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwe"
-	"github.com/lestrrat-go/jwx/v3/jwk"
-	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwe"
+	"github.com/lestrrat-go/jwx/v4/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 	"github.com/privacybydesign/irmago/common/clientmodels"
 	"github.com/privacybydesign/irmago/eudi"
 	"github.com/privacybydesign/irmago/eudi/credentials/proofs"
@@ -22,7 +23,6 @@ import (
 	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
 	"github.com/privacybydesign/irmago/eudi/metadata"
 	"github.com/privacybydesign/irmago/eudi/oauth2"
-	"github.com/privacybydesign/irmago/eudi/sdjwt"
 	"github.com/privacybydesign/irmago/eudi/services"
 	"github.com/privacybydesign/irmago/eudi/storage"
 	"github.com/privacybydesign/irmago/eudi/storage/db/models"
@@ -38,9 +38,15 @@ type session struct {
 	httpClient               *http.Client
 	handler                  Handler
 	storage                  storage.Storage
-	credentialService        services.CredentialService
 	holderVerifier           *sdjwtvc.HolderVerificationProcessor
-	holderKeyBinder          HolderKeyBinder
+
+	// knownTransactionCode is used when the issuer asks for a transaction code;
+	// empty when the user has to enter it.
+	knownTransactionCode string
+
+	// formats is the per-format registry: parser, key binder and store per
+	// credential format, looked up by the credential configuration's format.
+	formats services.CredentialFormats
 
 	// vctResolver provides cached raw bytes of fetched SD-JWT VC type
 	// metadata documents so the post-issuance integrity check (verifyVctIntegrity)
@@ -81,10 +87,57 @@ type openid4vciSessionIssuerSettings struct {
 	credentialRequestEncryptionKey        *jwk.Key
 }
 
+// maxBatchInstances bounds how many instances of one credential this wallet will
+// ask for in a single issuance, whatever the issuer's ceiling is.
+//
+// Thirty, following the EU Age Verification Blueprint: "It is recommended that
+// each batch consist of thirty (30) attestations." A recommendation rather than a
+// requirement — unlike the accompanying "An Age Verification App SHALL use a
+// Proof of Age attestation only once and then remove it from the batch", which is
+// what makes a batch necessary in the first place. Paired with the profile's
+// three-month maximum validity, thirty is about one presentation every three
+// days.
+//
+// It has to be the wallet's number rather than the issuer's, because the cost is
+// the wallet's: every instance is a keypair generated and stored on the device,
+// and once issuance mints in hardware, a Secure Enclave or StrongBox operation
+// each. The EUDI reference issuer advertises 100, which is its ceiling and not a
+// demand; taking it literally meant a hundred enclave keygens in one issuance,
+// and an issuer advertising an implausible ceiling could ask for arbitrarily many
+// — a denial of service at issuance from a party the wallet trusts for credential
+// content and not for arithmetic.
+//
+// Raising it does not buy more privacy. The batch defeats collusion between
+// relying parties, and it does that per presentation rather than per batch; a
+// bigger batch only means refilling less often, which the issuer sees either way.
+// What the number has to cover is the presentations expected before the next
+// renewal.
+const maxBatchInstances uint = 30
+
+// batchInstancesToRequest decides how many instances to ask for, given what the
+// issuer's metadata advertises.
+//
+// batch_size is the issuer's *maximum* — the largest `proofs` array it will
+// accept in a Credential Request — and not an instruction to fill it. Requesting
+// fewer is ordinary, which is what makes taking the minimum both safe and
+// correct; treating the advertised value as the count meant always minting the
+// most any issuer would allow.
+//
+// A zero or one advertised value yields one instance, matching the non-batch
+// case. Metadata validation already refuses batch_size <= 1 outright, so that is
+// belt-and-braces rather than a second policy.
+func batchInstancesToRequest(advertised uint) uint {
+	if advertised < 1 {
+		return 1
+	}
+	return min(advertised, maxBatchInstances)
+}
+
 // sessionCredentialRequestPreferences contains wallet-based preferences related to the credential that will be requested
 // We define this struct, so that we apply logic to the credential metadata, and choose the preferences from the available options, in case multiple options are offered by the issuer metadata (e.g. multiple supported encryption algorithms, or multiple supported key binding methods)
 type sessionCredentialRequestPreferences struct {
 	cryptographicBindingMethod *proofs.CryptographicBindingMethod
+	proofSigningAlg            jwa.SignatureAlgorithm
 }
 
 func (s *session) perform() {
@@ -174,6 +227,9 @@ func (s *session) perform() {
 		return
 	}
 
+	// Download the credentials' own images for the permission screen.
+	s.fetchDocumentImages(fetched)
+
 	// Build offered credentials with actual attribute values from the verified SD-JWTs.
 	offeredCredentials := s.buildOfferedCredentials(fetched)
 
@@ -208,24 +264,50 @@ func (s *session) perform() {
 }
 
 // fetchedCredential holds the result of fetching and verifying credentials
-// for a single credential configuration, before they are stored.
+// for a single credential configuration, before they are stored. A batch is
+// homogeneous: all instances are copies of one logical credential, parsed by
+// the configuration's format.
 type fetchedCredential struct {
 	credentialConfigurationId      string
-	verifiedSdJwtVcs               []*sdjwtvc.VerifiedSdJwtVc
+	parsedCredentials              []*services.ParsedCredential
 	requireCryptographicKeyBinding bool
 	publicKeyIdentifiers           []models.PublicHolderBindingKey
-	keyBindingService              HolderKeyBinder
+	// support is the format bundle the credentials were obtained with: its Keys
+	// minted publicKeyIdentifiers and roll them back, its Store persists them.
+	support services.CredentialFormatSupport
+}
+
+// sdJwtVcsOf extracts the SdJwtVc field from every parsed credential that
+// has one set, skipping formats (e.g. mso_mdoc) that don't. Used by the
+// VCT-specific code paths (enrichMetadataFromFetchedVct, verifyVctIntegrity)
+// that have no equivalent concept for other formats.
+func sdJwtVcsOf(parsed []*services.ParsedCredential) []*sdjwtvc.VerifiedSdJwtVc {
+	result := make([]*sdjwtvc.VerifiedSdJwtVc, 0, len(parsed))
+	for _, p := range parsed {
+		if p.SdJwtVc != nil {
+			result = append(result, p.SdJwtVc)
+		}
+	}
+	return result
 }
 
 func (fc *fetchedCredential) cleanupKeys() {
-	if !fc.requireCryptographicKeyBinding || len(fc.publicKeyIdentifiers) == 0 || fc.keyBindingService == nil {
+	if fc.requireCryptographicKeyBinding {
+		removeHolderKeys(fc.support, fc.publicKeyIdentifiers)
+	}
+}
+
+// removeHolderKeys deletes holder binding keys minted for a credential the
+// wallet does not keep.
+func removeHolderKeys(support services.CredentialFormatSupport, keys []models.PublicHolderBindingKey) {
+	if len(keys) == 0 || support.Keys == nil {
 		return
 	}
-	keyIds := make([]datatypes.UUID, len(fc.publicKeyIdentifiers))
-	for i, key := range fc.publicKeyIdentifiers {
+	keyIds := make([]datatypes.UUID, len(keys))
+	for i, key := range keys {
 		keyIds[i] = key.ID
 	}
-	if err := fc.keyBindingService.RemoveKeys(keyIds); err != nil {
+	if err := support.Keys.RemoveKeys(keyIds); err != nil {
 		eudi.Logger.Warnf("failed to remove holder binding keys: %v", err)
 	}
 }
@@ -277,18 +359,19 @@ func (s *session) enrichMetadataFromFetchedVct(ctx context.Context, fetched []*f
 	if s.vctResolver == nil {
 		return nil
 	}
-	logoManager := s.storage.FileSystem().Credentials().LogoManager()
+	logoManager := s.storage.FileSystem().Credentials().ImageManager()
 	for _, fc := range fetched {
-		if len(fc.verifiedSdJwtVcs) == 0 {
+		sdJwtVcs := sdJwtVcsOf(fc.parsedCredentials)
+		if len(sdJwtVcs) == 0 {
 			continue
 		}
-		vctURL := fc.verifiedSdJwtVcs[0].IssuerSignedJwtPayload.VerifiableCredentialType
+		vctURL := sdJwtVcs[0].IssuerSignedJwtPayload.VerifiableCredentialType
 		// Within a single credential configuration, every issued VC must
 		// declare the same vct. Heterogeneous vcts in one batch would mean
 		// we resolve only [0]'s metadata, then verifyVctIntegrity later
 		// fails for [1..n] with a confusing "no type metadata was fetched"
 		// — better to reject the whole session up front.
-		for i, vc := range fc.verifiedSdJwtVcs[1:] {
+		for i, vc := range sdJwtVcs[1:] {
 			if vc.IssuerSignedJwtPayload.VerifiableCredentialType != vctURL {
 				return fmt.Errorf(
 					"credential %q batch is heterogeneous: vc[0].vct=%q vs vc[%d].vct=%q",
@@ -313,9 +396,33 @@ func (s *session) enrichMetadataFromFetchedVct(ctx context.Context, fetched []*f
 		s.credentialIssuerMetadata.CredentialConfigurationsSupported[fc.credentialConfigurationId] = config
 
 		uri := clientmodels.Resolve(metadata.LogoURIsByLanguage(merged.Display), s.locale)
-		services.FetchLogoIfMissing(ctx, logoManager, s.httpClient, uri)
+		s.logoFetcher().FetchIfMissing(ctx, logoManager, uri)
 	}
 	return nil
+}
+
+// documentImagesBudget is how long the permission screen waits for images.
+const documentImagesBudget = 10 * time.Second
+
+// fetchDocumentImages downloads the images of each fetched credential's first
+// instance. A failed download shows the metadata's logo or the URL instead,
+// and the logo backfill tries it again.
+func (s *session) fetchDocumentImages(fetched []*fetchedCredential) {
+	ctx, cancel := context.WithTimeout(context.Background(), documentImagesBudget)
+	defer cancel()
+	credentialLogos := s.storage.FileSystem().Credentials().ImageManager()
+	issuerLogos := s.storage.FileSystem().Issuers().ImageManager()
+	for _, fc := range fetched {
+		if len(fc.parsedCredentials) == 0 {
+			continue
+		}
+		fc.parsedCredentials[0].Document().FetchImages(ctx, credentialLogos, issuerLogos, s.logoFetcher())
+	}
+}
+
+// logoFetcher downloads logos as this session may.
+func (s *session) logoFetcher() services.ImageFetcher {
+	return services.ImageFetcher{HTTPClient: s.httpClient, AllowInsecureHTTP: s.allowInsecureHttp}
 }
 
 // verifyVctIntegrity checks each fetched credential's vct#integrity claim
@@ -340,7 +447,7 @@ func (s *session) verifyVctIntegrity(fetched []*fetchedCredential) error {
 		return nil
 	}
 	for _, fc := range fetched {
-		for _, vc := range fc.verifiedSdJwtVcs {
+		for _, vc := range sdJwtVcsOf(fc.parsedCredentials) {
 			integrity, present, err := sdjwtvc.LookupVctIntegrityClaim(vc.ProcessedSdJwtPayload)
 			if err != nil {
 				return fmt.Errorf("vct#integrity on credential %q: %w", fc.credentialConfigurationId, err)
@@ -362,8 +469,8 @@ func (s *session) verifyVctIntegrity(fetched []*fetchedCredential) error {
 
 func (s *session) storeCredentials(fetched []*fetchedCredential) error {
 	for _, fc := range fetched {
-		err := s.credentialService.VerifyAndStoreIssuedCredentials(
-			fc.verifiedSdJwtVcs,
+		err := fc.support.Store.Store(
+			fc.parsedCredentials,
 			fc.credentialConfigurationId,
 			*s.credentialIssuerMetadata,
 			fc.requireCryptographicKeyBinding,
@@ -381,59 +488,102 @@ func (s *session) storeCredentials(fetched []*fetchedCredential) error {
 // by combining issuer metadata (display names, claim paths) with actual attribute
 // values from the fetched and verified SD-JWT VCs.
 func (s *session) buildOfferedCredentials(fetched []*fetchedCredential) []*clientmodels.Credential {
-	batch := s.credentialIssuerMetadata.BatchCredentialIssuance
 	result := make([]*clientmodels.Credential, 0, len(fetched))
 
 	for _, fc := range fetched {
 		config, ok := s.credentialIssuerMetadata.CredentialConfigurationsSupported[fc.credentialConfigurationId]
-		if !ok || config.CredentialMetadata == nil {
+		if !ok || len(fc.parsedCredentials) == 0 {
 			continue
 		}
 
-		// Use the first credential in the batch as source of attribute values.
-		var payload sdjwt.ProcessedPayload
-		if len(fc.verifiedSdJwtVcs) > 0 {
-			payload = fc.verifiedSdJwtVcs[0].ProcessedSdJwtPayload
+		// A credential whose configuration carries no display metadata at all is
+		// still offered: it is shown with a fallback name (below) and no
+		// attributes, rather than silently dropped from the permission screen
+		// while it is nonetheless fetched and stored.
+		var credentialDisplay metadata.CredentialDisplays
+		claims := []metadata.ClaimsDescription{}
+		if config.CredentialMetadata != nil {
+			credentialDisplay = config.CredentialMetadata.Display
+			claims = config.CredentialMetadata.Claims
 		}
 
-		displays := metadata.ToTranslateableList(config.CredentialMetadata.Display)
-		name := clientmodels.Resolve(metadata.ConvertDisplayToTranslatedString(displays), s.locale)
+		// Use the first credential in the batch as source of attribute values.
+		first := fc.parsedCredentials[0]
+		attrs := first.Attributes(claims, s.locale, s.storage.FileSystem().Credentials().ImageManager())
+		// The credential's own display wins over the metadata's.
+		documentDisplay := first.Document().Display()
+
+		displays := metadata.ToTranslateableList(credentialDisplay)
+		names := metadata.ConvertDisplayToTranslatedString(displays)
+		name := clientmodels.Resolve(names, s.locale)
+		if documentName := clientmodels.Resolve(documentDisplay.CredentialNames, s.locale); documentName != "" {
+			name = documentName
+		}
 
 		issuerDisplays := metadata.ToTranslateableList(s.credentialIssuerMetadata.Display)
 		issuerName := clientmodels.Resolve(metadata.ConvertDisplayToTranslatedString(issuerDisplays), s.locale)
+		if documentIssuerName := clientmodels.Resolve(documentDisplay.IssuerNames, s.locale); documentIssuerName != "" {
+			issuerName = documentIssuerName
+		}
 
-		credentialLogoManager := s.storage.FileSystem().Credentials().LogoManager()
-		image := services.LoadResolvedLogo(credentialLogoManager,
-			metadata.LogoURIsByLanguage(config.CredentialMetadata.Display), s.locale)
+		credentialLogoManager := s.storage.FileSystem().Credentials().ImageManager()
+		image := services.LoadDocumentLogo(credentialLogoManager, documentDisplay.CredentialImage,
+			metadata.LogoURIsByLanguage(credentialDisplay), s.locale)
 
-		issuerLogoManager := s.storage.FileSystem().Issuers().LogoManager()
-		issuerImage := services.LoadResolvedLogo(issuerLogoManager,
+		issuerLogoManager := s.storage.FileSystem().Issuers().ImageManager()
+		issuerImage := services.LoadDocumentLogo(issuerLogoManager, documentDisplay.IssuerImage,
 			metadata.LogoURIsByLanguage(s.credentialIssuerMetadata.Display), s.locale)
 
-		attrs := buildAttributesWithValues(config.CredentialMetadata.Claims, payload, s.locale)
-
+		// How many instances were actually obtained, not how many the issuer said it
+		// would allow.
+		//
+		// This read the advertised batch_credential_issuance.batch_size, which is the
+		// issuer's *ceiling* — the largest `proofs` array it will accept — and not
+		// what this wallet asked for. batchInstancesToRequest caps a request at
+		// maxBatchInstances, so against the EUDI reference issuer the permission
+		// screen promised 100 instances and the credential list showed 30 the moment
+		// it was stored, since storage records len(parsedCredentials). Reported on a
+		// phone on 2026-08-26.
+		//
+		// Counting the fetched credentials is the same expression storage uses, so
+		// the two cannot drift apart again.
+		//
+		// Left nil for a single instance, matching services.batchInstanceCountsRemaining,
+		// which returns nil when BatchSize <= 1 because one instance is a reusable
+		// credential with no count to spend down. Setting it unconditionally traded
+		// one offer-versus-list disagreement for another: the screen would say 1
+		// where the list says nil, and it broke the assertion that pins that rule
+		// (openid4vci/sdjwtvc/pre-authorized/batch size 1 has nil remaining count).
+		// The two conditions line up exactly, since storage records BatchSize as this
+		// same len(parsedCredentials).
+		instances := uint(len(fc.parsedCredentials))
 		var batchSize *uint
-		if batch != nil {
-			n := batch.BatchSize
-			batchSize = &n
+		if instances > 1 {
+			batchSize = &instances
 		}
 
-		var issuanceDate, expiryDate *int64
-		if len(fc.verifiedSdJwtVcs) > 0 {
-			jwt := fc.verifiedSdJwtVcs[0].IssuerSignedJwtPayload
-			issuanceDate = jwt.IssuedAt
-			expiryDate = jwt.Expiry
+		issuanceDate, expiryDate := first.IssuedAt, first.ExpiresAt
+
+		// The issued credential is authoritative for the credential id — it is
+		// what was signed and what the stored batch is keyed by. Every format
+		// parser populates ParsedCredential.VerifiableCredentialType with it:
+		// the vct claim for dc+sd-jwt, the @context+type identity for
+		// SD-JWT-secured VCDM, the docType out of the signed MSO for mso_mdoc.
+		//
+		// The issuer's well-known document is only a fallback, and a weak one.
+		// For dc+sd-jwt it may carry a placeholder (e.g. veramo's "unknown"),
+		// and an mso_mdoc configuration has no vct field at all to carry —
+		// which is why reading it there yielded an empty id, leaving both the
+		// permission dialog and the issuance log naming nothing.
+		credentialId := credentialConfigurationTypeIdentity(config)
+		if first.VerifiableCredentialType != "" {
+			credentialId = first.VerifiableCredentialType
 		}
 
-		// The issued JWT's vct claim is authoritative for the credential id —
-		// it is what was signed and what the stored batch is keyed by. The
-		// issuer's well-known document may carry a placeholder (e.g. veramo's
-		// "unknown"), which would leave the issuance log pointing at nothing.
-		credentialId := config.VerifiableCredentialType
-		if len(fc.verifiedSdJwtVcs) > 0 {
-			if vct := fc.verifiedSdJwtVcs[0].IssuerSignedJwtPayload.VerifiableCredentialType; vct != "" {
-				credentialId = vct
-			}
+		// Never offer a nameless credential: fall back to the credential id (the
+		// vct) so the permission screen and the resulting card have a label.
+		if name == "" {
+			name = credentialId
 		}
 
 		cred := clientmodels.Credential{
@@ -443,11 +593,16 @@ func (s *session) buildOfferedCredentials(fetched []*fetchedCredential) []*clien
 				Id:    s.credentialIssuerMetadata.CredentialIssuer,
 				Name:  issuerName,
 				Image: issuerImage,
+				// These credentials have been fetched and verified — an issuer whose
+				// signature or chain did not check out fails the session before this
+				// is built — so the issuance log records an authenticated issuer
+				// rather than leaving the flag at its zero value.
+				Verified: true,
 			},
 			Image:                 image,
 			CredentialInstanceIds: map[clientmodels.CredentialFormat]string{},
 			BatchInstanceCountsRemaining: map[clientmodels.CredentialFormat]*uint{
-				clientmodels.Format_SdJwtVc: batchSize,
+				clientmodels.CredentialFormat(first.Format): batchSize,
 			},
 			Attributes:   attrs,
 			IssuanceDate: issuanceDate,
@@ -455,40 +610,6 @@ func (s *session) buildOfferedCredentials(fetched []*fetchedCredential) []*clien
 		}
 
 		result = append(result, &cred)
-	}
-	return result
-}
-
-// buildAttributesWithValues builds an attribute list directly from the credential
-// payload. The claim metadata is consulted only for display-name translations
-// (resolved to the given locale) and for ordering: claims declared in metadata
-// appear in declared order, payload-only claims are appended alphabetically.
-// Claims without a metadata display entry produce attributes with DisplayName: nil.
-func buildAttributesWithValues(claims []metadata.ClaimsDescription, payload sdjwt.ProcessedPayload, locale string) []clientmodels.Attribute {
-	displayLookup := map[string]string{}
-	metadataOrder := map[string]int{}
-	for i, c := range claims {
-		key := clientmodels.ClaimPathKey(c.Path)
-		metadataOrder[key] = i
-		if len(c.Display) == 0 {
-			continue
-		}
-		displayLookup[key] = clientmodels.Resolve(claimDisplayToTranslatedString(c.Display), locale)
-	}
-
-	return services.BuildAttributesFromPayload(&payload, displayLookup, metadataOrder)
-}
-
-func claimDisplayToTranslatedString(displays []metadata.Display) clientmodels.TranslatedString {
-	result := clientmodels.TranslatedString{}
-	for _, d := range displays {
-		locale := clientmodels.DefaultFallbackLanguage
-		if d.Locale != nil {
-			if base, ok := metadata.TryGetBaseLanguageFromLocale(*d.Locale); ok {
-				locale = base
-			}
-		}
-		result[locale] = d.Name
 	}
 	return result
 }
@@ -535,9 +656,10 @@ func (s *session) configureIssuerSettings() error {
 		if requestEncryption.EncryptionRequired {
 			s.issuerSettings.useCredentialRequestEncryption = true
 
-			// Determine which encryption algorithm to use
+			// Determine which encryption algorithm to use: the first one the issuer
+			// supports that is on the wallet's allow-list.
 			for _, algName := range requestEncryption.EncValuesSupported {
-				if alg, ok := jwa.LookupContentEncryptionAlgorithm(algName); ok {
+				if alg, ok := eudi_jwt.LookupSupportedContentEncryptionAlgorithm(algName); ok {
 					s.issuerSettings.credentialRequestContentEncryptionAlg = &alg
 					break
 				}
@@ -546,15 +668,23 @@ func (s *session) configureIssuerSettings() error {
 				return fmt.Errorf("no supported encryption algorithm found for credential request encryption")
 			}
 
-			// Get a key from the JWKS to use for encryption
+			// Get a key from the JWKS to use for encryption: the first encryption key
+			// whose alg is a key encryption algorithm on the wallet's allow-list.
 			for i := 0; i < requestEncryption.Jwks.Len(); i++ {
 				if key, found := requestEncryption.Jwks.Key(i); found {
 					keyUsage, keyUsagePresent := key.KeyUsage()
-
-					if keyUsagePresent && keyUsage == "enc" {
-						s.issuerSettings.credentialRequestEncryptionKey = &key
-						break
+					if !keyUsagePresent || keyUsage != "enc" {
+						continue
 					}
+					keyAlg, keyAlgPresent := key.Algorithm()
+					if !keyAlgPresent {
+						continue
+					}
+					if _, ok := eudi_jwt.SupportedKeyEncryptionAlgorithm(keyAlg); !ok {
+						continue
+					}
+					s.issuerSettings.credentialRequestEncryptionKey = &key
+					break
 				}
 			}
 			if s.issuerSettings.credentialRequestEncryptionKey == nil {
@@ -564,28 +694,6 @@ func (s *session) configureIssuerSettings() error {
 	}
 
 	return nil
-}
-
-func getCredentialRequestPreferences(c metadata.CredentialConfiguration) *sessionCredentialRequestPreferences {
-	s := &sessionCredentialRequestPreferences{}
-
-	if len(c.CryptographicBindingMethodsSupported) > 0 {
-		var cryptoBindingMethod proofs.CryptographicBindingMethod
-
-		// Order of preferred cryptographic binding methods: JWK > DID > COSE, based on ease of implementation and expected level of support among issuers
-		if slices.Contains(c.CryptographicBindingMethodsSupported, proofs.CryptographicBindingMethod_JWK) {
-			cryptoBindingMethod = proofs.CryptographicBindingMethod_JWK
-		} else if slices.Contains(c.CryptographicBindingMethodsSupported, proofs.CryptographicBindingMethod_DID_KEY) {
-			cryptoBindingMethod = proofs.CryptographicBindingMethod_DID_KEY
-		} else if slices.Contains(c.CryptographicBindingMethodsSupported, proofs.CryptographicBindingMethod_DID_JWK) {
-			cryptoBindingMethod = proofs.CryptographicBindingMethod_DID_JWK
-		} else if slices.Contains(c.CryptographicBindingMethodsSupported, proofs.CryptographicBindingMethod_COSE) {
-			cryptoBindingMethod = proofs.CryptographicBindingMethod_COSE
-		}
-		s.cryptographicBindingMethod = &cryptoBindingMethod
-	}
-
-	return s
 }
 
 // selectOfferedGrant picks the grant to use from the offer's grants member,
@@ -657,9 +765,8 @@ func (s *session) getAuthorizationServer() (string, error) {
 	return "", fmt.Errorf("no valid authorization server found in credential issuer metadata")
 }
 
-// fetchCredential requests and verifies a credential for a given configuration
-// ID without storing it. The caller stores via storeCredentials or cleans up
-// via cleanupKeys.
+// obtainCredential requests and verifies a credential for a given configuration
+// ID without storing it. The caller stores via storeCredentials or cleans up via cleanupKeys.
 func (s *session) obtainCredential(credentialConfigurationId string, cNonce *string, accessToken string) (*fetchedCredential, error) {
 	if s.credentialIssuerMetadata.NonceEndpoint != "" && cNonce == nil {
 		return nil, fmt.Errorf("credential request requires nonce but none was provided")
@@ -671,54 +778,52 @@ func (s *session) obtainCredential(credentialConfigurationId string, cNonce *str
 	}
 
 	credentialConfigurationValidator := CredentialConfigurationValidator{}
-	if err := credentialConfigurationValidator.ValidateSupportedFeatures(&credentialConfig); err != nil {
+	credentialRequestPreferences, err := credentialConfigurationValidator.ValidateAndGetSupportedFeatures(&credentialConfig)
+	if err != nil {
 		return nil, fmt.Errorf("credential configuration %q is not supported: %v", credentialConfigurationId, err)
 	}
 
-	credentialRequestPreferences := getCredentialRequestPreferences(credentialConfig)
 	requireCryptographicKeyBinding := credentialRequestPreferences.cryptographicBindingMethod != nil
 
 	request := &CredentialRequest{
 		CredentialConfigurationId: &credentialConfigurationId,
 	}
 
+	// Everything format-specific about this credential — how its keys are
+	// minted, how it is verified, where it is stored — comes from one registry
+	// entry, so the three cannot be wired for different formats.
+	support, ok := s.formats[models.CredentialFormat(credentialConfig.Format)]
+	if !ok {
+		return nil, fmt.Errorf("no credential format registered for format %q", credentialConfig.Format)
+	}
+
 	var publicKeyIdentifiers []models.PublicHolderBindingKey
-	// The holder key binder (software or WSCA-backed) is injected via NewClient.
-	keyBindingService := s.holderKeyBinder
+	obtained := false
 	if requireCryptographicKeyBinding {
 		num := uint(1)
 		if s.credentialIssuerMetadata.BatchCredentialIssuance != nil {
-			num = s.credentialIssuerMetadata.BatchCredentialIssuance.BatchSize
-		}
-
-		proofType := credentialConfig.ProofTypesSupported[metadata.ProofTypeIdentifier_JWT]
-
-		// Determine the signing algorithm to use for the proofs, based on the supported algorithms in the credential metadata. We'll just pick the first supported algorithm that we also support, since we expect most issuers to only support one algorithm per proof type, and if they support multiple, it doesn't give us any indication of which one to prefer.
-		var alg jwa.SignatureAlgorithm
-		for _, algName := range proofType.ProofSigningAlgValuesSupported {
-			// Skip ES256K for now, since it's not widely supported among JWT libraries and we tests have shown to fail
-			if algName == "ES256K" {
-				continue
-			}
-			foundAlg, ok := jwa.LookupSignatureAlgorithm(algName)
-			if ok {
-				alg = foundAlg
-				break
-			}
+			num = batchInstancesToRequest(s.credentialIssuerMetadata.BatchCredentialIssuance.BatchSize)
 		}
 
 		// The issuer should be equal to the client ID registered with the authorization server
 		// TODO: omit the issuer, in case the access token being used, was obtained via Pre-Authorized Code flow
 		issuer := YiviClientId
-		proofBuilder := proofs.NewJwtProofBuilder(issuer, s.credentialIssuerMetadata.CredentialIssuer, alg, cNonce, eudi_jwt.NewSystemClock(), *credentialRequestPreferences.cryptographicBindingMethod)
+		proofBuilder := proofs.NewJwtProofBuilder(issuer, s.credentialIssuerMetadata.CredentialIssuer, credentialRequestPreferences.proofSigningAlg, cNonce, eudi_jwt.NewSystemClock(), *credentialRequestPreferences.cryptographicBindingMethod)
 
 		var proofs []string
 		var err error
 
-		publicKeyIdentifiers, proofs, err = keyBindingService.CreateKeyPairsWithProofs(num, proofBuilder)
+		publicKeyIdentifiers, proofs, err = support.Keys.CreateKeyPairsWithProofs(num, proofBuilder)
 		if err != nil {
 			return nil, fmt.Errorf("could not create key pairs: %v", err)
 		}
+		// A credential that is refused from here on, by the issuer or by its
+		// verification, binds none of these keys: remove them.
+		defer func() {
+			if !obtained {
+				removeHolderKeys(support, publicKeyIdentifiers)
+			}
+		}()
 
 		x := make([]any, len(proofs))
 		for i, v := range proofs {
@@ -735,8 +840,20 @@ func (s *session) obtainCredential(credentialConfigurationId string, cNonce *str
 	if s.issuerSettings.useCredentialRequestEncryption {
 		contentType = "application/jwt"
 
-		alg, _ := (*s.issuerSettings.credentialRequestEncryptionKey).Algorithm()
-		key, _ := (*s.issuerSettings.credentialRequestEncryptionKey).PublicKey()
+		encryptionKey := *s.issuerSettings.credentialRequestEncryptionKey
+		keyAlgName, _ := encryptionKey.Algorithm()
+		alg, ok := eudi_jwt.SupportedKeyEncryptionAlgorithm(keyAlgName)
+		if !ok {
+			return nil, fmt.Errorf("credential request encryption key alg %v is not supported", keyAlgName)
+		}
+		key, err := encryptionKey.PublicKey()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get the public credential request encryption key: %v", err)
+		}
+		encryptOptions := []jwt.EncryptOption{jwt.WithEncryptOption(jwe.WithKey(alg, key))}
+		if encAlg := s.issuerSettings.credentialRequestContentEncryptionAlg; encAlg != nil {
+			encryptOptions = append(encryptOptions, jwt.WithEncryptOption(jwe.WithContentEncryption(*encAlg)))
+		}
 
 		token, err := jwt.NewBuilder().
 			Claim("credential_configuration_id", request.CredentialConfigurationId).
@@ -748,7 +865,7 @@ func (s *session) obtainCredential(credentialConfigurationId string, cNonce *str
 		}
 
 		encryptedToken, err := jwt.NewSerializer().
-			Encrypt(jwt.WithEncryptOption(jwe.WithKey(alg, key))).
+			Encrypt(encryptOptions...).
 			Serialize(token)
 
 		requestBody = encryptedToken
@@ -848,27 +965,177 @@ func (s *session) obtainCredential(credentialConfigurationId string, cNonce *str
 		return nil, fmt.Errorf("invalid credential response: %v", err)
 	}
 
-	verifiedSdJwtVcs := make([]*sdjwtvc.VerifiedSdJwtVc, len(credentialResponse.Credentials))
+	parser := support.Parser
+	parsedCredentials := make([]*services.ParsedCredential, len(credentialResponse.Credentials))
 	for i, cred := range credentialResponse.Credentials {
-		verifiedSdJwt, err := s.holderVerifier.ParseAndVerifySdJwtVc(sdjwtvc.SdJwtVcKb(cred.Credential))
+		parsed, err := parser.ParseAndVerify(cred.Credential, s.credentialIssuerMetadata.CredentialIssuer, requireCryptographicKeyBinding)
 		if err != nil {
 			return nil, fmt.Errorf("failed to verify credential: %v", err)
 		}
-		verifiedSdJwtVcs[i] = verifiedSdJwt
+		if err := requireMdocDocTypeMatchesMetadata(&credentialConfig, parsed); err != nil {
+			return nil, fmt.Errorf("credential %d of configuration %q: %v", i+1, credentialConfigurationId, err)
+		}
+		if err := requireVcdmTypeMatchesMetadata(&credentialConfig, parsed); err != nil {
+			return nil, fmt.Errorf("credential %d of configuration %q: %v", i+1, credentialConfigurationId, err)
+		}
+		if err := requireMandatoryMdocElements(&credentialConfig, parsed); err != nil {
+			return nil, fmt.Errorf("credential %d of configuration %q: %v", i+1, credentialConfigurationId, err)
+		}
+		parsedCredentials[i] = parsed
 	}
 
-	err = sdjwtvc.CheckKeyBindingConfirmationUniqueness(verifiedSdJwtVcs)
+	err = parser.CheckBatch(parsedCredentials)
 	if err != nil {
-		return nil, fmt.Errorf("key binding confirmation uniqueness check failed: %v", err)
+		return nil, fmt.Errorf("credential batch rejected: %v", err)
 	}
 
+	obtained = true
 	return &fetchedCredential{
 		credentialConfigurationId:      credentialConfigurationId,
-		verifiedSdJwtVcs:               verifiedSdJwtVcs,
+		parsedCredentials:              parsedCredentials,
 		requireCryptographicKeyBinding: requireCryptographicKeyBinding,
 		publicKeyIdentifiers:           publicKeyIdentifiers,
-		keyBindingService:              keyBindingService,
+		support:                        support,
 	}, nil
+}
+
+// requireMdocDocTypeMatchesMetadata binds what the issuer signed to what it
+// advertised, refusing an mdoc whose MSO docType is not the doctype its
+// credential configuration declares.
+//
+// The MSO's docType is signed, but by the issuer — so on its own it says only
+// "this is what I chose to send", never "this is what you asked for". Nothing
+// else in the issuance path compares the two: the parser is selected by format
+// alone, so an issuer answering a request for one docType with another was
+// stored under the docType it sent, and DCQL doctype_value matching and
+// relying-party authorization then key off that. The EKU check upstream
+// establishes that the signer may sign mdocs at all; it is docType-agnostic by
+// design (one document signer serves every docType an issuer mints), so it
+// cannot express this.
+//
+// Guarded on the format because obtainCredential is shared: Doctype is empty
+// for dc+sd-jwt, whose own cross-instance vct consistency check lives in
+// storeCredentials.
+//
+// Not reachable through the EUDI reference issuer, which derives both values
+// from one field — mdocFormatter is called with
+// doctype=credential_metadata["doctype"], the same field the metadata document
+// advertises, so the two cannot disagree there however the configuration is
+// edited. Measured against the container on 2026-08-31. Build the mismatch with
+// mdoc.TestIssuer.Issue, as the tests here do.
+func requireMdocDocTypeMatchesMetadata(config *metadata.CredentialConfiguration, parsed *services.ParsedCredential) error {
+	if models.CredentialFormat(config.Format) != models.CredentialFormatMsoMdoc {
+		return nil
+	}
+	if parsed.VerifiableCredentialType != config.Doctype {
+		return fmt.Errorf(
+			"was issued with docType %q but the issuer's metadata declares doctype %q",
+			parsed.VerifiableCredentialType, config.Doctype,
+		)
+	}
+	return nil
+}
+
+// requireVcdmTypeMatchesMetadata is requireMdocDocTypeMatchesMetadata for
+// SD-JWT-secured VCDM: it refuses a credential whose `type` lacks a type, or
+// whose `@context` lacks a context, that its configuration's
+// credential_definition declares. Otherwise an issuer asked for one credential
+// could deliver another, stored under the configuration's name and logo, while
+// DCQL matching and relying-party authorization key off the type it sent.
+//
+// The credential may carry more types and contexts than declared: a VCDM type
+// is a set, and a credential of a subtype is still of the declared type.
+func requireVcdmTypeMatchesMetadata(config *metadata.CredentialConfiguration, parsed *services.ParsedCredential) error {
+	if models.CredentialFormat(config.Format) != models.CredentialFormatSdJwtVcdm || config.CredentialDefinition == nil || parsed.SdJwtVcdm == nil {
+		return nil
+	}
+	document := parsed.SdJwtVcdm.Document
+	types := document.Types()
+	for _, want := range config.CredentialDefinition.Type {
+		if !slices.Contains(types, want) {
+			return fmt.Errorf("was issued with type %q, which lacks the type %q the issuer's metadata declares", types, want)
+		}
+	}
+	contexts := document.Contexts()
+	for _, want := range config.CredentialDefinition.Context {
+		if !slices.Contains(contexts, any(want)) {
+			return fmt.Errorf("was issued with @context %v, which lacks the context %q the issuer's metadata declares", contexts, want)
+		}
+	}
+	return nil
+}
+
+// requireMandatoryMdocElements refuses an mdoc that omits an element the
+// issuer's own metadata marks mandatory.
+//
+// OpenID4VCI lets a credential configuration mark a claim `mandatory`, and the
+// AV profile uses it: eu.europa.ec.av.1 marks age_over_18 mandatory and every
+// other age_over_NN optional. Until now the wallet parsed that field, merged it
+// across VCT and VCI metadata and stored it on the batch, but never checked it —
+// so an issuer could advertise age_over_18 as mandatory and mint a credential
+// without it, and the wallet would store an age-verification attestation that
+// verifies nobody's age.
+//
+// Keyed on the metadata rather than on the docType on purpose. Reading
+// "docType == eu.europa.ec.av.1 therefore age_over_18" would be the first
+// docType-specific rule in a package that is deliberately general mso_mdoc, and
+// it would cover exactly one profile. The issuer already states which elements
+// it considers mandatory; taking it at its word covers PID, mDL and every
+// docType nobody has minted yet, and says the same thing for AV.
+//
+// Silent for issuers that publish no mandatory claims: the field defaults to
+// false (see CredentialConfigurationValidator), so this rejects nothing an
+// issuer did not first promise.
+func requireMandatoryMdocElements(config *metadata.CredentialConfiguration, parsed *services.ParsedCredential) error {
+	if models.CredentialFormat(config.Format) != models.CredentialFormatMsoMdoc ||
+		config.CredentialMetadata == nil {
+		return nil
+	}
+
+	var mandatory []string
+	for _, claim := range config.CredentialMetadata.Claims {
+		if claim.Mandatory == nil || !*claim.Mandatory {
+			continue
+		}
+		// Only two-component [namespace, elementIdentifier] paths address an
+		// mdoc element. A one-component path is the namespace-less form some
+		// issuers publish; it names an element but not where it lives, so it
+		// cannot be checked against the payload's namespace map without
+		// guessing, and guessing wrong would reject a valid credential.
+		if len(claim.Path) != 2 {
+			continue
+		}
+		namespace, nsOk := claim.Path[0].(string)
+		element, elOk := claim.Path[1].(string)
+		if !nsOk || !elOk {
+			continue
+		}
+		mandatory = append(mandatory, namespace+"/"+element)
+	}
+	if len(mandatory) == 0 {
+		return nil
+	}
+
+	if parsed.Mdoc == nil {
+		return fmt.Errorf("could not read the issued mdoc's elements to check the mandatory ones: the credential was not parsed as an mdoc")
+	}
+	resolved := parsed.Mdoc.Namespaces
+
+	var missing []string
+	for _, path := range mandatory {
+		namespace, element, _ := strings.Cut(path, "/")
+		if _, ok := resolved[namespace][element]; !ok {
+			missing = append(missing, path)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return fmt.Errorf(
+			"the issuer's metadata marks %s mandatory for docType %q, but the credential it signed does not contain %s",
+			strings.Join(mandatory, ", "), config.Doctype, strings.Join(missing, ", "),
+		)
+	}
+	return nil
 }
 
 // requestNonce requests a fresh nonce from the issuer's nonce endpoint
