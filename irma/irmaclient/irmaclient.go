@@ -871,7 +871,9 @@ func (client *IrmaClient) ProofBuilders(choice *irma.DisclosureChoice, request i
 			return nil, nil, nil, revocation.ErrorRevoked
 		}
 		nonrev := request.Base().RequestsRevocation(cred.CredentialType().Identifier())
+		client.credMutex.Lock() // a revocation update may be changing the witness right now
 		builder, err = cred.CreateDisclosureProofBuilder(grp.attrs, nil, nonrev)
+		client.credMutex.Unlock()
 		if err != nil {
 			return nil, nil, nil, err
 		}
