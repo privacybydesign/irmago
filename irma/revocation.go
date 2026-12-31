@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"strings"
@@ -61,13 +62,30 @@ type (
 
 		// set to now whenever a new update is received, or when the RA indicates
 		// there are no new updates. Thus it specifies up to what time our nonrevocation
-		// guarantees lasts.
+		// guarantees lasts. Use lastUpdated() and setUpdated(): sessions and the job that fetches
+		// updates run at the same time.
 		updated time.Time
 	}
 
 	// RevocationSettings specifies per credential type what the revocation settings are.
 	RevocationSettings map[CredentialTypeIdentifier]*RevocationSetting
 )
+
+// revocationSettingsMutex guards the entries of a RevocationSettings, because Get adds
+// entries while sessions run, and RevocationSetting.updated.
+var revocationSettingsMutex sync.RWMutex
+
+func (s *RevocationSetting) lastUpdated() time.Time {
+	revocationSettingsMutex.RLock()
+	defer revocationSettingsMutex.RUnlock()
+	return s.updated
+}
+
+func (s *RevocationSetting) setUpdated(t time.Time) {
+	revocationSettingsMutex.Lock()
+	defer revocationSettingsMutex.Unlock()
+	s.updated = t
+}
 
 var (
 	ErrRevocationStateNotFound = errors.New("revocation state not found")
@@ -425,7 +443,7 @@ func (rs *RevocationStorage) accumulator(id CredentialTypeIdentifier, pkCounter 
 // signing time and now.
 func (rs *RevocationStorage) updateAccumulatorTimes() error {
 	var types []CredentialTypeIdentifier
-	for id, settings := range rs.settings {
+	for id, settings := range rs.settings.All() {
 		if settings.Authority {
 			types = append(types, id)
 		}
@@ -461,8 +479,7 @@ func (rs *RevocationStorage) updateAccumulatorTimes() error {
 		}
 
 		for _, update := range updates {
-			s := rs.settings.Get(id)
-			s.updated = time.Now()
+			rs.settings.Get(id).setUpdated(time.Now())
 
 			// POST record to listeners, if any, asynchroniously
 			rs.PostUpdate(id, update)
@@ -481,7 +498,7 @@ func (rs *RevocationStorage) SyncDB(id CredentialTypeIdentifier) error {
 	if ct == nil {
 		return ErrorUnknownCredentialType
 	}
-	if settings, ok := rs.settings[id]; ok && settings.Authority {
+	if settings := rs.settings.Lookup(id); settings != nil && settings.Authority {
 		return nil
 	}
 
@@ -496,14 +513,14 @@ func (rs *RevocationStorage) SyncDB(id CredentialTypeIdentifier) error {
 		}
 	}
 	// bump updated even if no new records were added
-	rs.settings.Get(id).updated = time.Now()
+	rs.settings.Get(id).setUpdated(time.Now())
 	return nil
 }
 
 // SyncIfOld ensures that SyncDB will be called if the current revocation state
 // is older than the given maxage.
 func (rs *RevocationStorage) SyncIfOld(id CredentialTypeIdentifier, maxage uint64) error {
-	if rs.settings.Get(id).updated.Before(time.Now().Add(time.Duration(-maxage) * time.Second)) {
+	if rs.settings.Get(id).lastUpdated().Before(time.Now().Add(time.Duration(-maxage) * time.Second)) {
 		if err := rs.SyncDB(id); err != nil {
 			return err
 		}
@@ -588,7 +605,7 @@ func (rs *RevocationStorage) listenUpdates(id CredentialTypeIdentifier, url stri
 }
 
 func updateURL(id CredentialTypeIdentifier, conf *Configuration, rs RevocationSettings) ([]string, error) {
-	settings := rs[id]
+	settings := rs.Lookup(id)
 	if settings != nil && settings.RevocationServerURL != "" {
 		return []string{settings.RevocationServerURL}, nil
 	} else {
@@ -609,6 +626,10 @@ func (rs *RevocationStorage) Load(debug bool, dbtype, connstr string, settings R
 	settings.fixSlash()
 	var t *CredentialTypeIdentifier
 	for id, s := range settings {
+		// Set the default now, so that Get() does not have to write it while the server is running
+		if s.Tolerance == 0 {
+			s.Tolerance = RevocationParameters.DefaultTolerance
+		}
 		if !s.Authority {
 			if s.Server && s.RevocationServerURL == "" {
 				return errors.Errorf("revocation server mode for %s requires URL to be configured", id.String())
@@ -715,7 +736,7 @@ func (rs *RevocationStorage) SetRevocationUpdates(b *BaseRequest) error {
 			tolerance = params.Tolerance
 		}
 		if err = rs.SyncIfOld(credid, tolerance/2); err != nil {
-			updated := settings.updated
+			updated := settings.lastUpdated()
 			if !updated.IsZero() {
 				Logger.WithError(err).Warnf(
 					"failed to fetch revocation updates for %s, nonrevocation is guaranteed only until %s ago",
@@ -915,7 +936,11 @@ func (rs RevocationKeys) PublicKey(issid IssuerIdentifier, counter uint) (*gabik
 	return pk, nil
 }
 
+// Get returns the settings of the credential type. If there are none, it adds empty settings
+// for it first, so the result is never nil.
 func (rs RevocationSettings) Get(id CredentialTypeIdentifier) *RevocationSetting {
+	revocationSettingsMutex.Lock()
+	defer revocationSettingsMutex.Unlock()
 	if rs[id] == nil {
 		rs[id] = &RevocationSetting{}
 	}
@@ -924,6 +949,21 @@ func (rs RevocationSettings) Get(id CredentialTypeIdentifier) *RevocationSetting
 		s.Tolerance = RevocationParameters.DefaultTolerance
 	}
 	return s
+}
+
+// Lookup returns the settings of the credential type, or nil if there are none. Unlike Get, it
+// adds nothing, so it is the one to use for an identifier that comes from a request.
+func (rs RevocationSettings) Lookup(id CredentialTypeIdentifier) *RevocationSetting {
+	revocationSettingsMutex.RLock()
+	defer revocationSettingsMutex.RUnlock()
+	return rs[id]
+}
+
+// All returns a copy of the settings, to range over while sessions add settings with Get.
+func (rs RevocationSettings) All() RevocationSettings {
+	revocationSettingsMutex.RLock()
+	defer revocationSettingsMutex.RUnlock()
+	return maps.Clone(rs)
 }
 
 func (rs RevocationSettings) fixCase(conf *Configuration) {

@@ -354,7 +354,7 @@ func (s *Server) validateIssuanceRequest(request *irma.IssuanceRequest) error {
 		cred.KeyCounter = privatekey.Counter
 
 		if s.conf.IrmaConfiguration.CredentialTypes[cred.CredentialTypeID].RevocationSupported() {
-			settings := s.conf.RevocationSettings[cred.CredentialTypeID]
+			settings := s.conf.RevocationSettings.Lookup(cred.CredentialTypeID)
 			if settings == nil || (settings.RevocationServerURL == "" && !settings.Server) {
 				return errors.Errorf("revocation enabled for %s but no revocation server configured", cred.CredentialTypeID)
 			}

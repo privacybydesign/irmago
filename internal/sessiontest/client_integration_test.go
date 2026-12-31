@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -655,12 +656,12 @@ func testIdemixAndSdJwtCombinedRemovalLog(t *testing.T) {
 func testDoubleSdJwtIssuanceFailsAfterRevocationListUpdate(t *testing.T) {
 	conf := irmaServerConfWithSdJwtEnabledWithoutCerts(t)
 
-	var crl *x509.RevocationList
+	var crl atomic.Pointer[x509.RevocationList] // read by the mocked server
 
 	// Setup a mocked server to get the CRL from
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write(crl.Raw)
+		w.Write(crl.Load().Raw)
 	}))
 	defer ts.Close()
 
@@ -677,8 +678,9 @@ func testDoubleSdJwtIssuanceFailsAfterRevocationListUpdate(t *testing.T) {
 
 	crlBytes, err := x509.CreateRevocationList(rand.Reader, crlTemplate, caCerts[0], caKeys[0])
 	require.NoError(t, err)
-	crl, err = x509.ParseRevocationList(crlBytes)
+	parsedCrl, err := x509.ParseRevocationList(crlBytes)
 	require.NoError(t, err)
+	crl.Store(parsedCrl)
 
 	// Create an issuer certificate for the IRMA server
 	issuerSchemeData := `{
@@ -735,7 +737,7 @@ func testDoubleSdJwtIssuanceFailsAfterRevocationListUpdate(t *testing.T) {
 	require.Equal(t, 10, int(*cred.BatchInstanceCountsRemaining[clientmodels.CredentialFormat(clientmodels.Format_SdJwtVc)]))
 
 	// Revoke the issuer certificate, wait for the client to pick up the new CRL and try to issue again
-	crlTemplate.Number = crlTemplate.Number.Add(crl.Number, mathBig.NewInt(1))
+	crlTemplate.Number = crlTemplate.Number.Add(crl.Load().Number, mathBig.NewInt(1))
 	crlTemplate.NextUpdate = time.Now().Add(24 * time.Hour)
 	crlTemplate.RevokedCertificateEntries = []x509.RevocationListEntry{
 		{
@@ -746,8 +748,9 @@ func testDoubleSdJwtIssuanceFailsAfterRevocationListUpdate(t *testing.T) {
 	}
 	updatedCrlBytes, err := x509.CreateRevocationList(rand.Reader, crlTemplate, caCerts[0], caKeys[0])
 	require.NoError(t, err)
-	crl, err = x509.ParseRevocationList(updatedCrlBytes)
+	parsedCrl, err = x509.ParseRevocationList(updatedCrlBytes)
 	require.NoError(t, err)
+	crl.Store(parsedCrl)
 
 	// Sleep shortly to let the client update the CRL
 	time.Sleep(6 * time.Second)

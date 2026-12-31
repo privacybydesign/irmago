@@ -307,8 +307,8 @@ func (pl ProofList) VerifyProofs(
 			return false, nil, nil
 		}
 		if ours == theirs {
-			if settings.updated.After(acctime) {
-				acctime = settings.updated
+			if updated := settings.lastUpdated(); updated.After(acctime) {
+				acctime = updated
 			}
 		}
 		if validAt == nil {

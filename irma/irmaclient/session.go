@@ -137,7 +137,7 @@ func (client *IrmaClient) NewSession(sessionrequest string, handler Handler) Ses
 			handler.Failure(&irma.SessionError{ErrorType: irma.ErrorInvalidRequest, Err: err})
 			return nil
 		}
-		return client.newQrSession(qr, handler)
+		return client.newQrSession(qr, handler, nil)
 	}
 
 	sigRequest := &irma.SignatureRequest{}
@@ -186,7 +186,8 @@ func (client *IrmaClient) newManualSession(request irma.SessionRequest, handler 
 }
 
 // newQrSession creates and starts a new interactive IRMA session
-func (client *IrmaClient) newQrSession(qr *irma.Qr, handler Handler) *session {
+// implicitDisclosure is nil, except for a session that follows another one in a chain: see doSession.
+func (client *IrmaClient) newQrSession(qr *irma.Qr, handler Handler, implicitDisclosure [][]*irma.AttributeIdentifier) *session {
 	if qr.Type == irma.ActionRedirect {
 		newqr := &irma.Qr{}
 		transport := irma.NewHTTPTransport("", !client.Preferences.DeveloperMode)
@@ -198,7 +199,7 @@ func (client *IrmaClient) newQrSession(qr *irma.Qr, handler Handler) *session {
 			handler.Failure(&irma.SessionError{ErrorType: irma.ErrorInvalidRequest, Err: errors.New("infinite static QR recursion")})
 			return nil
 		}
-		return client.newQrSession(newqr, handler)
+		return client.newQrSession(newqr, handler, implicitDisclosure)
 	}
 
 	client.PauseJobs()
@@ -218,6 +219,8 @@ func (client *IrmaClient) newQrSession(qr *irma.Qr, handler Handler) *session {
 		client:         client,
 		done:           doneChannel,
 		prepRevocation: make(chan error),
+		// Set before the session starts: its goroutines read it
+		implicitDisclosure: implicitDisclosure,
 	}
 	client.sessions.add(session)
 
@@ -604,8 +607,7 @@ func (session *session) sendResponse(message any) {
 	session.finish(false)
 
 	if serverResponse != nil && serverResponse.NextSession != nil {
-		session.next = session.client.newQrSession(serverResponse.NextSession, session.Handler)
-		session.next.implicitDisclosure = session.choice.Attributes
+		session.next = session.client.newQrSession(serverResponse.NextSession, session.Handler, session.choice.Attributes)
 	} else {
 		session.Handler.Success(string(messageJson))
 	}
