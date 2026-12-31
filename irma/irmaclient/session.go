@@ -325,7 +325,7 @@ func requestorInfo(serverURL string, conf *irma.Configuration) *irma.RequestorIn
 	hostname := u.Hostname()
 	info, present := conf.Snapshot().Requestors[hostname]
 
-	if (u.Scheme == "https" || !common.ForceHTTPS) && present &&
+	if (u.Scheme == "https" || !common.ForceHTTPS.Load()) && present &&
 		(info.ValidUntil == nil || info.ValidUntil.After(irma.Timestamp(time.Now()))) {
 		return info
 	} else {

@@ -16,17 +16,23 @@ type openid4vciSessionAdapter struct {
 }
 
 func (a *openid4vciSessionAdapter) Failure(err *clientmodels.SessionError) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_Error
 	a.session.State.Error = err
 	a.session.finish()
 }
 
 func (a *openid4vciSessionAdapter) Cancelled() {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_Dismissed
 	a.session.finish()
 }
 
 func (a *openid4vciSessionAdapter) Success(result string, issuedCredentials []*clientmodels.Credential) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	eudi.Logger.Infof("openid4vci session success: %s", result)
 
 	// Store issuance log.
@@ -54,6 +60,8 @@ func (a *openid4vciSessionAdapter) RequestAuthorizationCodeFlowPermission(
 	requestorInfo *clientmodels.TrustedParty,
 	callback openid4vci.AuthCodeHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.OpenID4VCIState = request.OpenID4VCIState
 
 	// Construct the URL that the client should open in the browser to start the authorization code flow
@@ -86,6 +94,8 @@ func (a *openid4vciSessionAdapter) RequestPermission(
 	requestorInfo *clientmodels.TrustedParty,
 	callback openid4vci.PermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	// With a known transaction code this is the first screen, so it sets what the
 	// skipped prompt normally sets.
 	a.session.State.Type = clientmodels.Type_Issuance
@@ -107,6 +117,8 @@ func (a *openid4vciSessionAdapter) RequestPreAuthorizedCodeFlowPermission(
 	requestorInfo *clientmodels.TrustedParty,
 	callback openid4vci.TokenPermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_RequestPreAuthorizedCode
 	a.session.State.Type = clientmodels.Type_Issuance
 	a.session.State.OfferedCredentialTypes = request.Credentials
