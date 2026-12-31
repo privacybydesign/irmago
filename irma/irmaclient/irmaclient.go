@@ -905,7 +905,9 @@ func (client *IrmaClient) ProofBuilders(choice *irma.DisclosureChoice, request i
 			return nil, nil, nil, revocation.ErrorRevoked
 		}
 		nonrev := request.Base().RequestsRevocation(cred.CredentialType().Identifier())
+		client.credMutex.Lock() // a revocation update may be changing the witness right now
 		builder, err = cred.CreateDisclosureProofBuilder(grp.attrs, nil, nonrev)
+		client.credMutex.Unlock()
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -932,6 +934,19 @@ func (client *IrmaClient) ProofBuilders(choice *irma.DisclosureChoice, request i
 	return builders, attributeIndices, timestamp, nil
 }
 
+// copySignedAccumulators gives each nonrevocation proof its own copy of the signed accumulator.
+// gabi lets a proof share that struct with the witness, and writes a newer signature into it.
+func (client *IrmaClient) copySignedAccumulators(proofs gabi.ProofList) {
+	client.credMutex.Lock()
+	defer client.credMutex.Unlock()
+	for _, proof := range proofs {
+		if proofd, ok := proof.(*gabi.ProofD); ok && proofd.NonRevocationProof != nil {
+			sacc := *proofd.NonRevocationProof.SignedAccumulator
+			proofd.NonRevocationProof.SignedAccumulator = &sacc
+		}
+	}
+}
+
 // Proofs computes disclosure proofs containing the attributes specified by choice.
 func (client *IrmaClient) Proofs(choice *irma.DisclosureChoice, request irma.SessionRequest) (*irma.Disclosure, *atum.Timestamp, error) {
 	builders, choices, timestamp, err := client.ProofBuilders(choice, request)
@@ -944,6 +959,7 @@ func (client *IrmaClient) Proofs(choice *irma.DisclosureChoice, request irma.Ses
 	if err != nil {
 		return nil, nil, err
 	}
+	client.copySignedAccumulators(proofs)
 	return &irma.Disclosure{
 		Proofs:  proofs,
 		Indices: choices,
@@ -1025,6 +1041,7 @@ func (client *IrmaClient) IssueCommitments(
 	if err != nil {
 		return nil, nil, err
 	}
+	client.copySignedAccumulators(proofs)
 
 	var keyBindingPubKeys []jwk.Key = nil
 

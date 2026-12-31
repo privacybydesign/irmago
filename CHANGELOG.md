@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The next session in a chain of sessions got the attributes that earlier sessions disclosed only after it had started.
 - The background jobs of the client could stay paused until the end of the next session, when a session ended while the job runner was still busy with a job from before that session.
 - An OpenID4VCI session that started just as the previous one ended could fail: both used one field of the client for the running session.
+- A data race in `irmaclient` between a proof of non-revocation and a revocation update of the same credential. Making the proof read the revocation witness while the update could change it, and the finished proof shared the signed accumulator of the witness, into which a later update writes a newer signature. `ProofBuilders` now holds the lock that the update holds, and each proof gets its own copy of the signed accumulator.
 
 ## [1.7.2] - 2026-12-14
 ### Added
