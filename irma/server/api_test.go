@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,7 +93,7 @@ func (r readerFunc) Read(p []byte) (int, error) { return r(p) }
 
 func TestServerTimeouts(t *testing.T) {
 	timeout := 250 * time.Millisecond
-	var called bool
+	var called atomic.Bool
 
 	tests := []struct {
 		name        string
@@ -103,7 +104,7 @@ func TestServerTimeouts(t *testing.T) {
 		{
 			name: "write",
 			handler: TimeoutMiddleware(nil, timeout)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				called = true
+				called.Store(true)
 				time.Sleep(2 * timeout)
 			})),
 			body:        nil,
@@ -112,7 +113,7 @@ func TestServerTimeouts(t *testing.T) {
 		{
 			name: "read",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				called = true
+				called.Store(true)
 				start := time.Now()
 				_, err := io.ReadAll(r.Body)
 				defer common.Close(r.Body)
@@ -136,7 +137,7 @@ func TestServerTimeouts(t *testing.T) {
 			defer stopServer(t, s)
 
 			// do request
-			called = false
+			called.Store(false)
 			req, err := http.NewRequest(http.MethodPost, "http://localhost:34534", test.body)
 			require.NoError(t, err)
 			start := time.Now()
@@ -148,7 +149,7 @@ func TestServerTimeouts(t *testing.T) {
 			// does not act upon this within 200 ms. We add 50 ms slack to prevent race conditions.
 			require.Greater(t, int64(timeout+250*time.Millisecond), int64(time.Since(start)))
 			require.GreaterOrEqual(t, res.StatusCode, 400)
-			require.True(t, called)
+			require.True(t, called.Load())
 		})
 	}
 }

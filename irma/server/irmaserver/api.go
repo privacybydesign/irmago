@@ -96,7 +96,7 @@ func New(conf *server.Configuration) (*Server, error) {
 	}
 
 	if _, err := s.scheduler.Every(irma.RevocationParameters.RequestorUpdateInterval).Seconds().Do(func() {
-		for credid, settings := range s.conf.RevocationSettings {
+		for credid, settings := range s.conf.RevocationSettings.All() {
 			if settings.Authority {
 				continue
 			}
@@ -195,6 +195,7 @@ func (s *Server) Stop() {
 	}
 	s.scheduler.Stop()
 	s.sessions.stop()
+	s.conf.StopUsageReporting()
 }
 
 // StartSession starts an IRMA session, running the handler on completion, if specified.
@@ -233,7 +234,7 @@ func (s *Server) startNextSession(
 		// This way, the client can check prematurely, i.e., before the session,
 		// if it has the same random blind attributes in it's configuration.
 		for _, cred := range request.(*irma.IssuanceRequest).Credentials {
-			cred.RandomBlindAttributeTypeIDs = s.conf.IrmaConfiguration.CredentialTypes[cred.CredentialTypeID].RandomBlindAttributeNames()
+			cred.RandomBlindAttributeTypeIDs = s.conf.IrmaConfiguration.Snapshot().CredentialTypes[cred.CredentialTypeID].RandomBlindAttributeNames()
 		}
 
 		if err := s.validateIssuanceRequest(request.(*irma.IssuanceRequest)); err != nil {

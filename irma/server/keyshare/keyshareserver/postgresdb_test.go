@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/privacybydesign/irmago/irma"
 	"github.com/privacybydesign/irmago/irma/server"
 
 	"github.com/privacybydesign/irmago/internal/test"
@@ -55,6 +56,50 @@ func TestPostgresDBUserManagement(t *testing.T) {
 
 	err = db.setSeen(context.Background(), nuser)
 	assert.NoError(t, err)
+}
+
+func TestPostgresDBLinkedEmails(t *testing.T) {
+	SetupDatabase(t)
+	defer TeardownDatabase(t)
+
+	db, err := newPostgresDB(test.PostgresTestUrl, 2, 0, 0, 0)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	alice := &User{Username: "alice", Secrets: []byte{123}}
+	bob := &User{Username: "bob", Secrets: []byte{123}}
+	carol := &User{Username: "carol", Secrets: []byte{123}}
+	for _, user := range []*User{alice, bob, carol} {
+		require.NoError(t, db.AddUser(ctx, user))
+	}
+
+	now := time.Now()
+	for _, row := range []struct {
+		user     *User
+		email    string
+		deleteOn any
+	}{
+		{alice, "shared@example.com", nil},
+		{alice, "deleting@example.com", now.Add(time.Hour).Unix()},
+		{alice, "deleted@example.com", now.Add(-time.Hour).Unix()},
+		{bob, "shared@example.com", nil},
+		{bob, "bob@example.com", nil},
+	} {
+		_, err = db.(*postgresDB).db.ExecContext(ctx,
+			"INSERT INTO irma.emails (user_id, email, delete_on) VALUES ($1, $2, $3)", row.user.id, row.email, row.deleteOn)
+		require.NoError(t, err)
+	}
+
+	emails, err := db.linkedEmails(ctx, alice)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []irma.KeyshareLinkedEmail{
+		{Email: "shared@example.com"},
+		{Email: "deleting@example.com", DeleteInProgress: true},
+	}, emails)
+
+	emails, err = db.linkedEmails(ctx, carol)
+	require.NoError(t, err)
+	require.Equal(t, "[]", server.ToJson(emails))
 }
 
 func TestPostgresDBPinReservation(t *testing.T) {
@@ -236,4 +281,11 @@ func (db *testPostgresDB) addEmailVerification(ctx context.Context, user *User, 
 		return err
 	}
 	return db.wrapped.addEmailVerification(ctx, user, emailAddress, token, validity)
+}
+
+func (db *testPostgresDB) linkedEmails(ctx context.Context, user *User) ([]irma.KeyshareLinkedEmail, error) {
+	if _, err := db.wrapped.db.ExecContext(ctx, "SELECT pg_sleep($1)", db.delay); err != nil {
+		return nil, err
+	}
+	return db.wrapped.linkedEmails(ctx, user)
 }

@@ -598,6 +598,9 @@ func LogMiddleware(typ string, opts LogOptions) func(next http.Handler) http.Han
 				if ww.Status() >= 400 {
 					resp = nil // avoid printing stacktraces and SSE in response
 				}
+				if strings.Contains(ww.Header().Get("Cache-Control"), "no-store") {
+					resp = nil // may contain personal data or a token
+				}
 				var hexencode bool
 				if opts.EncodeBinary && !strings.HasPrefix(ww.Header().Get("Content-Type"), "application/json") {
 					hexencode = true

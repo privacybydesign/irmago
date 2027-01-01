@@ -124,6 +124,14 @@ func (c *Configuration) addProductionTrustAnchors() error {
 	if err := c.Verifiers.addTrustAnchors([]byte(Production_Yivi_VerifierTrustAnchor)); err != nil {
 		return fmt.Errorf("failed to add yivi production verifier trust anchors: %v", err)
 	}
+
+	// The Ver.iD root signs both issuer and verifier certificates
+	if err := c.Issuers.addTrustAnchors([]byte(Production_VerID_TrustAnchor)); err != nil {
+		return fmt.Errorf("failed to add Ver.iD production issuer trust anchors: %v", err)
+	}
+	if err := c.Verifiers.addTrustAnchors([]byte(Production_VerID_TrustAnchor)); err != nil {
+		return fmt.Errorf("failed to add Ver.iD production verifier trust anchors: %v", err)
+	}
 	return nil
 }
 
@@ -146,6 +154,19 @@ func (c *Configuration) addStagingTrustAnchors() error {
 		return fmt.Errorf("failed to add Yivi staging verifier trust anchors: %v", err)
 	}
 
+	// The Ver.iD development root signs both issuer and verifier certificates
+	if err := c.Issuers.addTrustAnchors([]byte(Development_VerID_TrustAnchor)); err != nil {
+		return fmt.Errorf("failed to add Ver.iD development issuer trust anchors: %v", err)
+	}
+	if err := c.Verifiers.addTrustAnchors([]byte(Development_VerID_TrustAnchor)); err != nil {
+		return fmt.Errorf("failed to add Ver.iD development verifier trust anchors: %v", err)
+	}
+
+	// Kiwa's acceptance root only signs issuer certificates
+	if err := c.Issuers.addTrustAnchors([]byte(Development_Kiwa_IssuerTrustAnchor)); err != nil {
+		return fmt.Errorf("failed to add Kiwa development issuer trust anchors: %v", err)
+	}
+
 	return nil
 }
 
@@ -153,7 +174,7 @@ func (c *Configuration) addStagingTrustAnchors() error {
 // (typically the verifier's certificate serial number) as a base64-encoded
 // clientmodels.Image, or nil if no logo is cached.
 func (c *Configuration) ResolveVerifierLogo(key string) *clientmodels.Image {
-	return LoadLogoImage(c.Verifiers.storageContainer.LogoManager(), key)
+	return LoadLogoImage(c.Verifiers.storageContainer.ImageManager(), key)
 }
 
 func (c *Configuration) UpdateCertificateRevocationLists() error {

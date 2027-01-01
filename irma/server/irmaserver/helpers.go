@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -18,7 +20,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-errors/errors"
 	"github.com/golang-jwt/jwt/v4"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/privacybydesign/gabi"
 	"github.com/privacybydesign/gabi/big"
 	"github.com/privacybydesign/gabi/gabikeys"
@@ -30,6 +32,7 @@ import (
 	iana "github.com/privacybydesign/irmago/internal/crypto/hashing"
 	"github.com/privacybydesign/irmago/irma"
 	"github.com/privacybydesign/irmago/irma/server"
+	"github.com/privacybydesign/irmago/irma/server/usage"
 	"github.com/sirupsen/logrus"
 )
 
@@ -54,6 +57,97 @@ func (session *sessionData) setStatus(status irma.ServerStatus, conf *server.Con
 	if session.Status.Finished() {
 		session.doResultCallback(conf)
 	}
+}
+
+// recordUsage counts a session whose final status was just saved. It is called by the session
+// stores, so that a status set on a copy that is never saved, or saved twice by a retry, is not
+// counted.
+func recordUsage(conf *server.Configuration, before irma.ServerStatus, after *sessionData) {
+	if conf.UsageCounter == nil || before.Finished() || !after.Status.Finished() {
+		return
+	}
+	conf.UsageCounter.Record(after.usageEvent(conf, after.Status))
+}
+
+// usageEvent describes the session as one that ended with the given status.
+func (session *sessionData) usageEvent(conf *server.Configuration, status irma.ServerStatus) usage.Event {
+	e := usage.Event{
+		Time:      time.Now(),
+		Requestor: session.Requestor,
+		Host:      session.host(conf),
+		Action:    session.Action,
+	}
+	switch {
+	case status == irma.ServerStatusDone:
+		e.Outcome = usage.OutcomeDone
+	case status == irma.ServerStatusTimeout:
+		e.Outcome = usage.OutcomeTimeout
+	case session.Result != nil && session.Result.Err != nil:
+		e.Outcome = usage.OutcomeFailed
+	default:
+		e.Outcome = usage.OutcomeCancelled
+	}
+
+	seen := map[irma.CredentialTypeIdentifier]struct{}{}
+	add := func(id irma.CredentialTypeIdentifier) {
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			e.CredentialTypes = append(e.CredentialTypes, id)
+		}
+	}
+	if e.Outcome == usage.OutcomeDone {
+		if session.Action == irma.ActionIssuing {
+			if request, ok := session.Rrequest.SessionRequest().(*irma.IssuanceRequest); ok {
+				for _, cred := range request.Credentials {
+					add(cred.CredentialTypeID)
+				}
+			}
+		}
+		if session.Result != nil {
+			for _, con := range session.Result.Disclosed {
+				for _, attr := range con {
+					if attr != nil && attr.Status == irma.AttributeProofStatusPresent {
+						add(attr.Identifier.CredentialTypeIdentifier())
+					}
+				}
+			}
+		}
+		return e
+	}
+
+	// Nothing was disclosed, so count the credential types the request asked for.
+	if session.Rrequest == nil || session.Rrequest.SessionRequest() == nil {
+		return e
+	}
+	if disclosure := session.Rrequest.SessionRequest().Disclosure(); disclosure != nil {
+		for _, discon := range disclosure.Disclose {
+			for _, con := range discon {
+				for _, attr := range con {
+					add(attr.Type.CredentialTypeIdentifier())
+				}
+			}
+		}
+	}
+	return e
+}
+
+// host returns the hostname the Yivi app connected to for this session: the host the session
+// request asked for, or else the host of the server's URL. The requestor scheme recognises a
+// Trusted Verifier by this hostname.
+func (session *sessionData) host(conf *server.Configuration) string {
+	host := ""
+	if session.Rrequest != nil && session.Rrequest.SessionRequest() != nil {
+		host = session.Rrequest.SessionRequest().Base().Host
+	}
+	if host == "" {
+		if u, err := url.Parse(conf.URL); err == nil {
+			host = u.Host
+		}
+	}
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		host = hostname
+	}
+	return host
 }
 
 func (session *sessionData) doResultCallback(conf *server.Configuration) {
@@ -158,7 +252,7 @@ func (session *sessionData) checkCache(endpoint string, message []byte) (int, []
 
 func (session *sessionData) computeWitness(sk *gabikeys.PrivateKey, cred *irma.CredentialRequest, conf *server.Configuration) (*revocation.Witness, error) {
 	id := cred.CredentialTypeID
-	credtyp := conf.IrmaConfiguration.CredentialTypes[id]
+	credtyp := conf.IrmaConfiguration.Snapshot().CredentialTypes[id]
 	if !credtyp.RevocationSupported() || !session.Rrequest.SessionRequest().Base().RevocationSupported() {
 		return nil, nil
 	}
@@ -259,8 +353,8 @@ func (s *Server) validateIssuanceRequest(request *irma.IssuanceRequest) error {
 		}
 		cred.KeyCounter = privatekey.Counter
 
-		if s.conf.IrmaConfiguration.CredentialTypes[cred.CredentialTypeID].RevocationSupported() {
-			settings := s.conf.RevocationSettings[cred.CredentialTypeID]
+		if s.conf.IrmaConfiguration.Snapshot().CredentialTypes[cred.CredentialTypeID].RevocationSupported() {
+			settings := s.conf.RevocationSettings.Lookup(cred.CredentialTypeID)
 			if settings == nil || (settings.RevocationServerURL == "" && !settings.Server) {
 				return errors.Errorf("revocation enabled for %s but no revocation server configured", cred.CredentialTypeID)
 			}

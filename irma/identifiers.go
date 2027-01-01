@@ -178,7 +178,7 @@ func (id RequestorIdentifier) RequestorSchemeIdentifier() RequestorSchemeIdentif
 	return NewRequestorSchemeIdentifier(id.Parent())
 }
 
-// SchemeManagerIdentifier returns the scheme manager identifer of the issuer.
+// SchemeManagerIdentifier returns the scheme manager identifier of the issuer.
 func (id IssuerIdentifier) SchemeManagerIdentifier() SchemeManagerIdentifier {
 	return NewSchemeManagerIdentifier(id.Parent())
 }
@@ -332,7 +332,7 @@ func (set *IrmaIdentifierSet) join(other *IrmaIdentifierSet) {
 
 func (set *IrmaIdentifierSet) Distributed(conf *Configuration) bool {
 	for id := range set.SchemeManagers {
-		if conf.SchemeManagers[id].Distributed() {
+		if conf.Snapshot().SchemeManagers[id].Distributed() {
 			return true
 		}
 	}

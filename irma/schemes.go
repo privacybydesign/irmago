@@ -3,6 +3,7 @@ package irma
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -171,12 +172,13 @@ func (conf *Configuration) AutoUpdateSchemes(interval int) error {
 }
 
 func (conf *Configuration) UpdateSchemes() error {
-	for _, scheme := range conf.SchemeManagers {
+	// Each loop takes a new snapshot: the loops themselves change the configuration
+	for _, scheme := range conf.Snapshot().SchemeManagers {
 		if err := conf.UpdateScheme(scheme, nil); err != nil {
 			return err
 		}
 	}
-	for _, scheme := range conf.RequestorSchemes {
+	for _, scheme := range conf.Snapshot().RequestorSchemes {
 		if err := conf.UpdateScheme(scheme, nil); err != nil {
 			return err
 		}
@@ -254,8 +256,11 @@ func (conf *Configuration) UpdateScheme(scheme Scheme, downloaded *IrmaIdentifie
 		return err
 	}
 
-	scheme.purge(conf)
-	conf.join(newconf)
+	conf.Update(func() {
+		scheme.purge(conf)
+		conf.join(newconf)
+	})
+	conf.CallListeners()
 	return nil
 }
 
@@ -277,10 +282,20 @@ func (conf *Configuration) DangerousDeleteScheme(scheme Scheme) error {
 	if exists {
 		return errors.New("cannot delete scheme that is included in assets")
 	}
-	return scheme.delete(conf)
+	return conf.deleteScheme(scheme)
+}
+
+func (conf *Configuration) deleteScheme(scheme Scheme) (err error) {
+	conf.Update(func() { err = scheme.delete(conf) })
+	return
 }
 
 func (conf *Configuration) ParseSchemeFolder(dir string) (scheme Scheme, serr error) {
+	conf.Update(func() { scheme, serr = conf.parseSchemeFolder(dir) })
+	return
+}
+
+func (conf *Configuration) parseSchemeFolder(dir string) (scheme Scheme, serr error) {
 	var (
 		status SchemeManagerStatus
 		err    error
@@ -439,7 +454,7 @@ func (conf *Configuration) reinstallScheme(scheme Scheme) (err error) {
 		return errors.New("cannot install scheme into a read-only configuration")
 	}
 	defer func() {
-		scheme.deleteError(conf, err)
+		conf.Update(func() { scheme.deleteError(conf, err) })
 	}()
 
 	// first try remote
@@ -452,7 +467,7 @@ func (conf *Configuration) reinstallScheme(scheme Scheme) (err error) {
 }
 
 func (conf *Configuration) reinstallSchemeFromAssets(scheme Scheme) error {
-	if err := scheme.delete(conf); err != nil {
+	if err := conf.deleteScheme(scheme); err != nil {
 		return err
 	}
 	if _, err := conf.copyFromAssets(filepath.Base(scheme.path())); err != nil {
@@ -470,7 +485,7 @@ func (conf *Configuration) reinstallSchemeFromRemote(scheme Scheme) error {
 	if err != nil {
 		return err
 	}
-	if err = scheme.delete(conf); err != nil {
+	if err = conf.deleteScheme(scheme); err != nil {
 		return err
 	}
 	return conf.installScheme(scheme.url(), pkbts, filepath.Base(scheme.path()))
@@ -529,7 +544,7 @@ func (conf *Configuration) installScheme(url string, publickey []byte, dir strin
 	scheme.setPath(dirPath)
 	defer func() {
 		if err != nil && dirPath != "" {
-			_ = scheme.delete(conf)
+			_ = conf.deleteScheme(scheme)
 		}
 	}()
 	if err != nil {
@@ -550,7 +565,7 @@ func (conf *Configuration) installScheme(url string, publickey []byte, dir strin
 		return errors.Errorf("scheme has id %s but expected %s", scheme.id(), id)
 	}
 
-	scheme.add(conf)
+	conf.Update(func() { scheme.add(conf) })
 	return conf.UpdateScheme(scheme, nil)
 }
 
@@ -1174,7 +1189,7 @@ func (scheme *SchemeManager) deleteError(conf *Configuration, err error) {
 }
 
 func (scheme *SchemeManager) present(id string, conf *Configuration) bool {
-	return conf.SchemeManagers[NewSchemeManagerIdentifier(id)] != nil
+	return conf.Snapshot().SchemeManagers[NewSchemeManagerIdentifier(id)] != nil
 }
 
 func (*SchemeManager) typ() SchemeType { return SchemeTypeIssuer }
@@ -1183,7 +1198,9 @@ func (scheme *SchemeManager) purge(conf *Configuration) {
 	id := scheme.Identifier()
 	delete(conf.SchemeManagers, id)
 	delete(conf.DisabledSchemeManagers, id)
-	delete(conf.kssPublicKeys, id)
+	conf.kssPublicKeys.DeleteIf(func(keyid kssPublicKeyIdentifier, _ *rsa.PublicKey) bool {
+		return keyid.scheme == id
+	})
 	for issuerid, issuer := range conf.Issuers {
 		if issuer.SchemeManagerIdentifier() == id {
 			delete(conf.Issuers, issuerid)
@@ -1558,7 +1575,7 @@ func (scheme *RequestorScheme) deleteError(conf *Configuration, err error) {
 }
 
 func (scheme *RequestorScheme) present(id string, conf *Configuration) bool {
-	return conf.RequestorSchemes[NewRequestorSchemeIdentifier(id)] != nil
+	return conf.Snapshot().RequestorSchemes[NewRequestorSchemeIdentifier(id)] != nil
 }
 
 func (*RequestorScheme) typ() SchemeType { return SchemeTypeRequestor }

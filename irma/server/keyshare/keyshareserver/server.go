@@ -134,6 +134,8 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/prove/getCommitments", s.handleCommitmentsV2)
 			r.Post("/prove/getResponse", s.handleResponseV2)
 			r.Post("/prove/getResponseLinkable", s.handleResponseV2Linkable)
+
+			r.Get("/users/emails", s.handleLinkedEmails)
 		})
 	})
 
@@ -178,7 +180,7 @@ func (s *Server) routeHandler(r chi.Router) http.Handler {
 // On configuration changes, update the keyshare core with all current public keys of the IRMA issuers.
 func (s *Server) loadIdemixKeys(conf *irma.Configuration) error {
 	errs := multierror.Error{}
-	for _, issuer := range conf.Issuers {
+	for _, issuer := range conf.Snapshot().Issuers {
 		keyIDs, err := conf.PublicKeyIndices(issuer.Identifier())
 		if err != nil {
 			errs.Errors = append(errs.Errors, errors.Errorf("issuer %v: could not find key IDs: %v", issuer, err))
@@ -560,6 +562,9 @@ func (s *Server) startAuth(user *User, jwtt string) (irma.KeyshareAuthChallenge,
 
 // /users/verify/pin or /users/verify/pin_challengeresponse
 func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
+	// Keeps the token out of our log, see server.LogMiddleware: it gives access to /users/emails
+	w.Header().Set("Cache-Control", "no-store")
+
 	// Extract request
 	var msg irma.KeyshareAuthResponse
 	if err := server.ParseBody(r, &msg); err != nil {
@@ -726,6 +731,28 @@ func (s *Server) handleRenewKeyshareAttribute(w http.ResponseWriter, r *http.Req
 	}
 
 	server.WriteJson(w, sessionptr)
+}
+
+// /api/v2/users/emails
+func (s *Server) handleLinkedEmails(w http.ResponseWriter, r *http.Request) {
+	// Also keeps the response out of our log, see server.LogMiddleware
+	w.Header().Set("Cache-Control", "no-store")
+
+	// authorizationMiddleware does not refuse anything
+	if !r.Context().Value("hasValidAuthorization").(bool) {
+		s.conf.Logger.Warn("Could not return linked email addresses due to invalid authorization")
+		server.WriteError(w, server.ErrorInvalidJWT, "")
+		return
+	}
+
+	emails, err := s.db.linkedEmails(r.Context(), r.Context().Value("user").(*User))
+	if err != nil {
+		// Already logged
+		keyshare.WriteError(w, err)
+		return
+	}
+
+	server.WriteJson(w, emails)
 }
 
 func (s *Server) updatePin(ctx context.Context, user *User, jwtt string) (irma.KeysharePinStatus, error) {
@@ -929,7 +956,7 @@ func (s *Server) reservePinCheck(ctx context.Context, user *User) (bool, int, in
 }
 
 func (s *Server) keyshareAttributeIssuanceRequest(username string) *irma.IssuanceRequest {
-	validity := irma.Timestamp(time.Now().AddDate(1, 0, 0)) // 1 year from now
+	validity := irma.Timestamp(time.Now().AddDate(0, 0, s.conf.KeyshareAttributeValidity))
 	return irma.NewIssuanceRequest([]*irma.CredentialRequest{
 		{
 			CredentialTypeID: s.conf.KeyshareAttribute.CredentialTypeIdentifier(),

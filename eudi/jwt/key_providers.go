@@ -5,20 +5,28 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 
-	"github.com/lestrrat-go/jwx/v3/cert"
-	"github.com/lestrrat-go/jwx/v3/jwk"
-	"github.com/lestrrat-go/jwx/v3/jws"
-	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/lestrrat-go/jwx/v4/cert"
+	"github.com/lestrrat-go/jwx/v4/jwk"
+	"github.com/lestrrat-go/jwx/v4/jws"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 	"github.com/privacybydesign/irmago/eudi/did"
 	"github.com/privacybydesign/irmago/eudi/didjwk"
 	"github.com/privacybydesign/irmago/eudi/didweb"
 	"github.com/privacybydesign/irmago/eudi/oauth2"
 )
+
+// maxJwksBytes caps the JWKS response body. jwks_uri is reached through the
+// unverified `iss` claim of the JWT being verified, so the endpoint is
+// attacker-chosen and an unbounded io.ReadAll would let it exhaust memory.
+// jwk.Fetch capped this at 10 MB before jwx v4 removed it; 1 MiB matches the
+// other remote-document fetches in eudi/ and is far above any real JWKS.
+const maxJwksBytes = 1 << 20 // 1 MiB
 
 // JwtKeyProvider validates the 'typ' header against a configured allow-list,
 // then dispatches signature key resolution to either X509KeyProvider (when the
@@ -46,7 +54,8 @@ func NewJwtKeyProvider(allowedTyps []string, allowInsecure bool) *JwtKeyProvider
 
 // FetchKeys validates the 'typ' header against allowedTyps and dispatches to
 // X509KeyProvider or KidKeyProvider depending on which header is present.
-// 'typ' MUST be present in the protected header and MUST be one of allowedTyps.
+// 'typ' MUST be present in the protected header and MUST name one of
+// allowedTyps, compared as media types (TypMatches).
 func (p *JwtKeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *jws.Signature, msg *jws.Message) error {
 	// If no signature is present, we cannot/do not need resolve the key to verify the signature.
 	if sig == nil {
@@ -54,14 +63,12 @@ func (p *JwtKeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *j
 	}
 
 	typ, ok := sig.ProtectedHeaders().Type()
-	if !ok || !slices.Contains(p.allowedTyps, typ) {
+	if !ok || !slices.ContainsFunc(p.allowedTyps, func(allowed string) bool { return TypMatches(typ, allowed) }) {
 		return fmt.Errorf("invalid 'typ' header: %v", typ)
 	}
 
-	// Select the key reference. x5c and kid are mutually exclusive: if both were
-	// accepted, a kid would overwrite an x5c here while the X.509 trust/CRL check
-	// downstream (gated on the *X509KeyProvider type) is silently skipped, letting a
-	// forged credential be verified against the kid-resolved key.
+	// x5c wins over kid: a kid must never replace the x5c key, or the X.509
+	// trust/CRL check downstream (gated on *X509KeyProvider) would be skipped.
 	x5c, x5cPresent := sig.ProtectedHeaders().X509CertChain()
 	x5cPresent = x5cPresent && x5c != nil
 
@@ -69,8 +76,6 @@ func (p *JwtKeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *j
 	kidPresent = kidPresent && kid != ""
 
 	switch {
-	case x5cPresent && kidPresent:
-		return fmt.Errorf("ambiguous key reference: both 'x5c' and 'kid' headers are present")
 	case x5cPresent:
 		p.InnerKeyProvider = NewX509KeyProvider(x5c)
 	case kidPresent:
@@ -96,8 +101,32 @@ func NewX509KeyProvider(x5cHeader *cert.Chain) *X509KeyProvider {
 	}
 }
 
-func (p *X509KeyProvider) GetCert() *x509.Certificate {
+func (p *X509KeyProvider) GetLeafCert() *x509.Certificate {
 	return p.cert
+}
+
+func (p *X509KeyProvider) GetChain() ([]*x509.Certificate, error) {
+	if p.x5cHeader == nil || p.x5cHeader.Len() == 0 {
+		return nil, fmt.Errorf("expected x5c header, but is empty")
+	}
+
+	chain := make([]*x509.Certificate, p.x5cHeader.Len())
+
+	for i := 0; i < p.x5cHeader.Len(); i++ {
+		c, present := p.x5cHeader.Get(i)
+		if !present {
+			return nil, fmt.Errorf("certificate could not be found")
+		}
+
+		cert, err := decodeCertificate(c)
+		if err != nil {
+			return nil, fmt.Errorf("could not parse certificate in chain: %v", err)
+		}
+
+		chain[i] = cert
+	}
+
+	return chain, nil
 }
 
 func (p *X509KeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *jws.Signature, msg *jws.Message) error {
@@ -106,13 +135,8 @@ func (p *X509KeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *
 		return fmt.Errorf("expected x5c header, but is empty")
 	}
 
-	firstCert, _ := p.x5cHeader.Get(0)
-	der, err := base64.StdEncoding.DecodeString(string(firstCert))
-	if err != nil {
-		return fmt.Errorf("failed to decode end-entity base64 encoded der: %v", err)
-	}
-
-	cert, err := x509.ParseCertificate(der)
+	certBytes, _ := p.x5cHeader.Get(0)
+	cert, err := decodeCertificate(certBytes)
 	if err != nil {
 		return fmt.Errorf("failed to parse end-entity certificate: %v", err)
 	}
@@ -140,12 +164,27 @@ func (p *X509KeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *
 	return nil
 }
 
+func decodeCertificate(derBytes []byte) (*x509.Certificate, error) {
+	der, err := base64.StdEncoding.DecodeString(string(derBytes))
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode base64 encoded der: %v", err)
+	}
+
+	return x509.ParseCertificate(der)
+}
+
 type DidKeyProvider struct {
 	kidHeader string
 	// httpClient resolves did:web DID documents. NewKidKeyProvider sets it to a
 	// timeout-bounded client (didweb.NewHTTPClient); tests inject their own.
 	httpClient    *http.Client
 	allowInsecure bool
+
+	// SignerDid is the DID whose document the verification key came from, set
+	// once FetchKeys found one: the iss claim, or, without one, the DID of an
+	// absolute kid. The caller binds it to the issuer it expects, since the
+	// key is that DID's own and nothing else.
+	SignerDid string
 }
 
 func NewDidKeyProvider(kidHeader string, allowInsecure bool) *DidKeyProvider {
@@ -181,14 +220,21 @@ func (p *DidKeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *j
 		return fmt.Errorf("cannot resolve key identifier: failed to parse JWT payload: %v", err)
 	}
 
-	issClaim, ok := jwtPayload.Issuer()
+	// The DID to resolve is the iss claim. Without one, VC-JOSE-COSE §4.2 has
+	// the kid be an absolute URL to the verification method, so its DID is
+	// used instead. Otherwise we return without setting a key on the sink, so
+	// that the signature verification fails later.
+	signerDid, ok := jwtPayload.Issuer()
 	if !ok {
-		// If the iss claim is not present, we cannot resolve the key identifier using the kid header. We return without setting a key on the sink, so that the signature verification will fail later.
-		return nil
+		var found bool
+		signerDid, _, found = strings.Cut(p.kidHeader, "#")
+		if !found || signerDid == "" {
+			return nil
+		}
 	}
 
-	if !strings.HasPrefix(issClaim, didweb.Prefix) && !strings.HasPrefix(issClaim, didjwk.Prefix) {
-		// If the iss claim is not a did:web or did:jwk DID, we cannot resolve the key identifier.
+	if !strings.HasPrefix(signerDid, didweb.Prefix) && !strings.HasPrefix(signerDid, didjwk.Prefix) {
+		// If the DID is not a did:web or did:jwk DID, we cannot resolve the key identifier.
 		// We return without setting a key on the sink, so that the signature verification will fail later.
 		return nil
 	}
@@ -196,10 +242,10 @@ func (p *DidKeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *j
 	// TODO: move parts to DID resolution package, so that the same code can be reused for SD-JWT VC verification and Status List Token verification.
 	fullKid := p.kidHeader
 	if strings.HasPrefix(p.kidHeader, "#") {
-		fullKid = issClaim + p.kidHeader
+		fullKid = signerDid + p.kidHeader
 	}
 
-	doc, err := p.resolveDidDocument(issClaim)
+	doc, err := p.resolveDidDocument(signerDid)
 	if err != nil {
 		return fmt.Errorf("failed to resolve did document for kid: %v", err)
 	}
@@ -226,6 +272,7 @@ func (p *DidKeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *j
 			}
 
 			sink.Key(alg, pk)
+			p.SignerDid = signerDid
 			return nil
 		}
 	}
@@ -235,20 +282,20 @@ func (p *DidKeyProvider) FetchKeys(ctx context.Context, sink jws.KeySink, sig *j
 
 // resolveDidDocument resolves the DID document for the issuer DID, dispatching on the DID method.
 // Supports did:web (fetched over HTTPS) and did:jwk (synthesized from the embedded JWK).
-func (p *DidKeyProvider) resolveDidDocument(issClaim string) (*did.Document, error) {
+func (p *DidKeyProvider) resolveDidDocument(signerDid string) (*did.Document, error) {
 	switch {
-	case strings.HasPrefix(issClaim, didjwk.Prefix):
-		return didjwk.ResolveDocument(issClaim)
+	case strings.HasPrefix(signerDid, didjwk.Prefix):
+		return didjwk.ResolveDocument(signerDid)
 
-	case strings.HasPrefix(issClaim, didweb.Prefix):
+	case strings.HasPrefix(signerDid, didweb.Prefix):
 		resolver := didweb.DocumentResolver{
 			HTTPClient:    p.httpClient,
 			AllowInsecure: p.allowInsecure,
 		}
-		return resolver.Resolve(issClaim)
+		return resolver.Resolve(signerDid)
 
 	default:
-		return nil, fmt.Errorf("unsupported DID method for kid resolution: %s", issClaim)
+		return nil, fmt.Errorf("unsupported DID method for kid resolution: %s", signerDid)
 	}
 }
 
@@ -318,14 +365,51 @@ func (p *OAuthDiscoveryJwkKeyProvider) FetchKeys(ctx context.Context, sink jws.K
 	}
 
 	if metadata.JwksUri == nil {
-		// If the discovery metadata does not contain a jwks_uri, we cannot resolve the key identifier using OAuth2 discovery. We return without setting a key on the sink, so that the signature verification will fail later.
+		// If the discovery metadata does not contain a jwks_uri, try checking the "jwks" claim in the metadata. This is a non-standard extension, but some issuers may provide it.
+		if metadata.Jwks != nil {
+			// If the discovery metadata contains a jwks member (and there is no jwks_uri present), we should resolve the key identifier directly using that.
+			key, ok := metadata.Jwks.LookupKeyID(kid)
+			if !ok {
+				return fmt.Errorf("no key found in jwks member of discovery metadata for issuer %s with kid %s", iss, kid)
+			}
+			sink.Key(alg, key)
+		}
+
+		// Either the key was found in the jwks member, or it was not. In either case, we return here, since there is no jwks_uri to fetch from.
 		return nil
 	}
 
-	// Fetch the JWKS from the jwks_uri
-	jwks, err := jwk.Fetch(ctx, *metadata.JwksUri, jwk.WithHTTPClient(p.httpClient))
+	// Fetch the JWKS from the jwks_uri. jwx v4 dropped jwk.Fetch, so fetch and parse it ourselves,
+	// keeping the body cap and the strict set parsing that jwk.Fetch applied for us.
+	// We fail explicitly on any error here, since the JWT might actually be signed with a key
+	// that is currently not resolvable because of network issues.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, *metadata.JwksUri, nil)
 	if err != nil {
-		// We fail explicitly here, since the JWT might actually be signed with a key that is not resolvable because of network issues.
+		return fmt.Errorf("failed to fetch or parse JWKS from %s: %v", *metadata.JwksUri, err)
+	}
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to fetch or parse JWKS from %s: %v", *metadata.JwksUri, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to fetch or parse JWKS from %s: unexpected HTTP status %d", *metadata.JwksUri, resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJwksBytes+1))
+	if err != nil {
+		return fmt.Errorf("failed to fetch or parse JWKS from %s: %v", *metadata.JwksUri, err)
+	}
+	if len(body) > maxJwksBytes {
+		return fmt.Errorf("failed to fetch or parse JWKS from %s: response exceeds %d bytes", *metadata.JwksUri, maxJwksBytes)
+	}
+
+	// Strict parsing rejects the whole set when any entry is unparseable. jwx v4
+	// instead keeps such an entry as a placeholder key that retains its own kid,
+	// which LookupKeyID below would hand to the sink.
+	jwks, err := jwk.Parse(body, jwk.WithStrictKeySetParsing(true))
+	if err != nil {
 		return fmt.Errorf("failed to fetch or parse JWKS from %s: %v", *metadata.JwksUri, err)
 	}
 

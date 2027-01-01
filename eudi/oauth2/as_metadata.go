@@ -8,6 +8,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 // OAuth 2.0 grant type identifiers, as they appear in an authorization server's
@@ -47,6 +49,41 @@ type AuthorizationServerMetadata struct {
 
 	// RFC 9396 extension for OAuth 2.0 Rich Authorization Requests
 	AuthorizationDetailsTypesSupported []string `json:"authorization_details_types_supported,omitempty"`
+
+	// Non-standard fields that might be used in practice
+	Jwks jwk.Set `json:"jwks,omitempty"`
+}
+
+// UnmarshalJSON decodes authorization server metadata. jwk.Set is an interface,
+// so encoding/json cannot allocate a value to decode the jwks member into; the
+// member is therefore captured raw and handed to jwk.Parse, while every other
+// field is decoded by the default rules.
+func (as *AuthorizationServerMetadata) UnmarshalJSON(data []byte) error {
+	// The alias sheds this method, so unmarshalling the embedded value does not recurse.
+	type alias AuthorizationServerMetadata
+	var aux struct {
+		alias
+		// Shallower than alias.Jwks, so this field is the one json fills.
+		Jwks json.RawMessage `json:"jwks,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*as = AuthorizationServerMetadata(aux.alias)
+
+	if len(aux.Jwks) == 0 || string(aux.Jwks) == "null" {
+		return nil
+	}
+	// The set comes from the authorization server, so it is parsed strictly: jwx v4
+	// otherwise keeps an unparseable entry in "keys" as a placeholder key, which a
+	// later LookupKeyID would hand out as if it were a real key.
+	jwks, err := jwk.Parse(aux.Jwks, jwk.WithStrictKeySetParsing(true))
+	if err != nil {
+		return fmt.Errorf("invalid 'jwks': %w", err)
+	}
+	as.Jwks = jwks
+
+	return nil
 }
 
 type TokenResponse struct {
@@ -120,14 +157,23 @@ func (as *AuthorizationServerMetadata) SupportsGrantType(grantType string) bool 
 	return slices.Contains(as.GrantTypesSupported, grantType)
 }
 
-func (as *AuthorizationServerMetadata) GetCodeChallengeProvider() CodeChallengeProvider {
-	if slices.Contains(as.CodeChallengeMethodsSupported, "S256") {
-		return &S256CodeChallengeProvider{}
-	} else if slices.Contains(as.CodeChallengeMethodsSupported, "plain") {
-		return &PlainCodeChallengeProvider{}
-	} else {
-		return nil
+// GetCodeChallengeProvider returns the PKCE method the wallet uses with this
+// authorization server, which is always S256. OpenID4VCI 1.0 (with HAIP) and RFC
+// 9700 §2.1.1 require a wallet to use PKCE, and RFC 9700 §2.1.1 rules out "plain",
+// which protects nothing once the authorization request is seen.
+//
+// An authorization server that advertises code_challenge_methods_supported without
+// S256, for example only "plain", is refused. One that advertises no methods still
+// gets S256: RFC 8414 makes the field optional, and an authorization server that
+// does not support PKCE ignores the parameters.
+func (as *AuthorizationServerMetadata) GetCodeChallengeProvider() (CodeChallengeProvider, error) {
+	if len(as.CodeChallengeMethodsSupported) > 0 && !slices.Contains(as.CodeChallengeMethodsSupported, "S256") {
+		return nil, fmt.Errorf(
+			"authorization server does not support PKCE with S256, only %v",
+			as.CodeChallengeMethodsSupported,
+		)
 	}
+	return &S256CodeChallengeProvider{}, nil
 }
 
 func GetOAuthMetadataUrlFromAuthorizationServer(authorizationServer string) (string, error) {

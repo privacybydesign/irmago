@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 
-	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -17,7 +16,7 @@ import (
 
 func (client *IrmaClient) initRevocation() {
 	// For every credential supporting revocation, compute nonrevocation caches in async jobs
-	for id, attrsets := range client.attributes {
+	for id, attrsets := range client.allAttrs() {
 		for i, attrs := range attrsets {
 			if attrs.CredentialType() == nil || !attrs.CredentialType().RevocationSupported() {
 				continue
@@ -44,7 +43,7 @@ func (client *IrmaClient) initRevocation() {
 	_, err := client.Configuration.Scheduler.
 		Every(irma.RevocationParameters.ClientUpdateInterval).Seconds().
 		StartAt(time.Now().Add(time.Second)).Do(func() {
-		for id, attrsets := range client.attributes {
+		for id, attrsets := range client.allAttrs() {
 			for i, attrs := range attrsets {
 				if attrs.CredentialType() == nil || !attrs.CredentialType().RevocationSupported() {
 					continue
@@ -63,12 +62,15 @@ func (client *IrmaClient) initRevocation() {
 					break
 				}
 				speed := attrs.CredentialType().RevocationUpdateSpeed * 60 * 60
-				p := probability(cred.NonRevocationWitness.Updated, speed)
+				client.credMutex.Lock() // a session may be updating the witness right now
+				lastUpdated := cred.NonRevocationWitness.Updated
+				client.credMutex.Unlock()
+				p := probability(lastUpdated, speed)
 				if r < p {
 					irma.Logger.WithFields(logrus.Fields{
 						"random":      r,
 						"prob":        p,
-						"lastupdated": time.Since(cred.NonRevocationWitness.Updated).Seconds(),
+						"lastupdated": time.Since(lastUpdated).Seconds(),
 						"credtype":    id,
 						"hash":        attrs.Hash(),
 					}).Debug("scheduling nonrevocation witness remote update")
@@ -96,7 +98,7 @@ func (client *IrmaClient) NonrevPrepare(request irma.SessionRequest) error {
 	var err error
 	var wg sync.WaitGroup
 	for id := range request.Disclosure().Identifiers().CredentialTypes {
-		credtype := client.Configuration.CredentialTypes[id]
+		credtype := client.Configuration.Snapshot().CredentialTypes[id]
 		if !credtype.RevocationSupported() {
 			continue
 		}
@@ -135,9 +137,12 @@ func (client *IrmaClient) nonrevUpdate(id irma.CredentialTypeIdentifier, updates
 			continue
 		}
 		pkid := cred.Pk.Counter
+		client.credMutex.Lock() // another update may be changing the witness right now
+		index := cred.NonRevocationWitness.SignedAccumulator.Accumulator.Index
+		client.credMutex.Unlock()
 		l, present := lowest[pkid]
-		if !present || cred.NonRevocationWitness.SignedAccumulator.Accumulator.Index < l {
-			lowest[pkid] = cred.NonRevocationWitness.SignedAccumulator.Accumulator.Index
+		if !present || index < l {
+			lowest[pkid] = index
 		}
 	}
 
@@ -214,13 +219,16 @@ func (client *IrmaClient) nonrevApplyUpdates(id irma.CredentialTypeIdentifier, c
 		// Asynchroniously update nonrevocation proof cache from updated witness
 		irma.Logger.WithField("credtype", id).Debug("scheduling nonrevocation cache update")
 		go func(cred *credential) {
-			if err := cred.NonrevPrepareCache(); err != nil {
+			client.credMutex.Lock() // the witness must not change while the cache is made from it
+			err := cred.NonrevPrepareCache()
+			client.credMutex.Unlock()
+			if err != nil {
 				client.reportError(err)
 			}
 		}(cred)
 	}
 	if save {
-		if err := client.storage.StoreAttributes(id, client.attributes[id]); err != nil {
+		if err := client.storage.StoreAttributes(id, client.attrs(id)); err != nil {
 			client.reportError(err)
 			return err
 		}
@@ -240,6 +248,8 @@ func (client *IrmaClient) nonrevPrepareCache(id irma.CredentialTypeIdentifier, i
 	if err != nil {
 		return err
 	}
+	client.credMutex.Lock() // the witness must not change while the cache is made from it
+	defer client.credMutex.Unlock()
 	return cred.NonrevPrepareCache()
 }
 
@@ -247,7 +257,7 @@ func (client *IrmaClient) nonrevPrepareCache(id irma.CredentialTypeIdentifier, i
 // in the request, in background jobs, after the request has finished.
 func (client *IrmaClient) nonrevRepopulateCaches(request irma.SessionRequest) {
 	for id := range request.Disclosure().Identifiers().CredentialTypes {
-		credtype := client.Configuration.CredentialTypes[id]
+		credtype := client.Configuration.Snapshot().CredentialTypes[id]
 		if credtype == nil || !credtype.RevocationSupported() {
 			continue
 		}
@@ -309,7 +319,7 @@ func randomfloat() (float64, error) {
 	b := make([]byte, 4)
 	_, err := rand.Read(b)
 	if err != nil {
-		fmt.Println("error:", err)
+		irma.Logger.Errorf("failed to read random bytes: %v", err)
 		return 0, err
 	}
 	c := float64(binary.BigEndian.Uint32(b)) / float64(^uint32(0)) // random int / max int

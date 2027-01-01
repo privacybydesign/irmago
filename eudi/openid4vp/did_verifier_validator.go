@@ -7,10 +7,11 @@ import (
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/privacybydesign/irmago/eudi/did"
 	"github.com/privacybydesign/irmago/eudi/didjwk"
 	"github.com/privacybydesign/irmago/eudi/didweb"
+	eudi_jwt "github.com/privacybydesign/irmago/eudi/jwt"
 	"github.com/privacybydesign/irmago/eudi/scheme"
 )
 
@@ -71,11 +72,11 @@ func (v *DidVerifierValidator) ParseAndVerifyAuthorizationRequest(requestJwt str
 		if !ok {
 			return nil, fmt.Errorf("auth request JWT needs 'typ' in header")
 		}
-		if typ != AuthRequestJwtTyp {
+		if !eudi_jwt.TypMatches(typ, AuthRequestJwtTyp) {
 			return nil, fmt.Errorf("auth request JWT typ should be %v but was %v", AuthRequestJwtTyp, typ)
 		}
 		return pubKey, nil
-	})
+	}, authRequestParserOptions()...)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to verify auth request jwt: %v", err)
 	}
@@ -120,7 +121,7 @@ func didWebDomain(didStr string) (string, bool) {
 	if !strings.HasPrefix(didStr, prefix) {
 		return "", false
 	}
-	host := strings.SplitN(strings.TrimPrefix(didStr, prefix), ":", 2)[0]
+	host, _, _ := strings.Cut(strings.TrimPrefix(didStr, prefix), ":")
 	if host == "" {
 		return "", false
 	}
@@ -150,8 +151,8 @@ func (v *DidVerifierValidator) resolveDidJwk(didJwk string) (any, string, error)
 		return nil, "", err
 	}
 
-	var rawKey any
-	if err := jwk.Export(key, &rawKey); err != nil {
+	rawKey, err := jwk.Export[any](key)
+	if err != nil {
 		return nil, "", fmt.Errorf("failed to export raw key from did:jwk: %v", err)
 	}
 
@@ -192,8 +193,8 @@ func findVerificationKey(doc *did.Document, header map[string]any) (any, error) 
 			continue
 		}
 
-		var rawKey any
-		if err := jwk.Export(pk, &rawKey); err != nil {
+		rawKey, err := jwk.Export[any](pk)
+		if err != nil {
 			return nil, fmt.Errorf("failed to export raw key from verification method %s: %v", vm.ID, err)
 		}
 		return rawKey, nil

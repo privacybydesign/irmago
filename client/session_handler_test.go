@@ -1,6 +1,7 @@
 package client
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/privacybydesign/irmago/common/clientmodels"
@@ -58,4 +59,45 @@ func TestFinish_DispatchesLaterDifferentState(t *testing.T) {
 		clientmodels.Status_Dismissed,
 		clientmodels.Status_Success,
 	}, spy.statuses)
+}
+
+// With a known transaction code the permission screen is the first the user sees,
+// so its state must carry what the skipped prompt normally fills in.
+func TestRequestPermission_FillsStateWithoutEarlierPrompt(t *testing.T) {
+	session, spy := newFinishTestSession()
+	adapter := &openid4vciSessionAdapter{session: session}
+
+	adapter.RequestPermission(nil, &clientmodels.TrustedParty{Id: "issuer"}, func(bool) {})
+
+	require.Equal(t, []clientmodels.SessionStatus{clientmodels.Status_RequestPermission}, spy.statuses)
+	require.Equal(t, clientmodels.Type_Issuance, session.State.Type)
+	require.Equal(t, "issuer", session.State.Requestor.Id)
+	require.True(t, session.State.ContinueOnSecondDevice)
+}
+
+type noopDismisser struct{}
+
+func (noopDismisser) Dismiss() {}
+
+// The app's goroutine dismisses a session while the protocol's goroutine reports that it
+// was cancelled. The race detector fails this test without the lock of the session.
+func TestDismissWhileProtocolCancels(t *testing.T) {
+	for range 100 {
+		session, spy := newFinishTestSession()
+		session.dismisser = noopDismisser{}
+		adapter := &openid4vpSessionAdapter{session: session}
+
+		var wg sync.WaitGroup
+		wg.Go(adapter.Cancelled)
+		wg.Go(func() {
+			// An error means that the protocol was first and the session is gone already
+			_ = session.client.HandleUserInteraction(clientmodels.SessionUserInteraction{
+				SessionId: 1,
+				Type:      clientmodels.UI_DismissSession,
+			})
+		})
+		wg.Wait()
+
+		require.Equal(t, []clientmodels.SessionStatus{clientmodels.Status_Dismissed}, spy.statuses)
+	}
 }

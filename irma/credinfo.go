@@ -27,7 +27,7 @@ type CredentialInfo struct {
 type CredentialInfoList []*CredentialInfo
 
 func (ci CredentialInfo) GetCredentialType(conf *Configuration) *CredentialType {
-	return conf.CredentialTypes[ci.Identifier()]
+	return conf.Snapshot().CredentialTypes[ci.Identifier()]
 }
 
 // IsExpired returns true if credential is expired at moment of calling this function

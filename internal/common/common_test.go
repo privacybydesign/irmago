@@ -55,3 +55,8 @@ func TestSanitizeForLog(t *testing.T) {
 		})
 	}
 }
+
+// HTTPS is enforced unless a test switches it off.
+func TestForceHTTPSDefault(t *testing.T) {
+	require.True(t, ForceHTTPS.Load())
+}
