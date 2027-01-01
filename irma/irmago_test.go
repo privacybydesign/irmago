@@ -1704,6 +1704,37 @@ func TestParseKeysFolderConcurrency(t *testing.T) {
 	}
 }
 
+// TestPublicKeyUnknownScheme is a regression test for a nil dereference that occurred when a
+// session referenced an issuer whose scheme is not present in the configuration. Looking up a
+// public key for such an issuer used to dereference a nil *SchemeManager (scheme.path()) and
+// panic; it must now return a clean error.
+func TestPublicKeyUnknownScheme(t *testing.T) {
+	conf := parseConfiguration(t)
+
+	issuerid := NewIssuerIdentifier("irma-demo.MijnOverheid")
+	schemeid := issuerid.SchemeManagerIdentifier()
+
+	// Simulate the scheme being absent from the configuration.
+	require.Contains(t, conf.Snapshot().SchemeManagers, schemeid)
+	conf.Update(func() { delete(conf.SchemeManagers, schemeid) })
+	// Clear any cached public keys so the lookup actually hits the scheme-folder code path.
+	conf.publicKeys = concmap.New[PublicKeyIdentifier, *gabikeys.PublicKey]()
+
+	require.NotPanics(t, func() {
+		err := conf.parseKeysFolder(issuerid)
+		require.Error(t, err)
+
+		_, err = conf.PublicKeyIndices(issuerid)
+		require.Error(t, err)
+
+		_, err = conf.PublicKey(issuerid, 0)
+		require.Error(t, err)
+
+		_, err = conf.PublicKeyLatest(issuerid)
+		require.Error(t, err)
+	})
+}
+
 func TestInstallSchemeUnstableRemote(t *testing.T) {
 	testSchemeID := NewSchemeManagerIdentifier("test")
 	testSchemeURL := "http://localhost:48681/irma_configuration/test"
