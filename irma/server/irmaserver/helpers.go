@@ -252,7 +252,7 @@ func (session *sessionData) checkCache(endpoint string, message []byte) (int, []
 
 func (session *sessionData) computeWitness(sk *gabikeys.PrivateKey, cred *irma.CredentialRequest, conf *server.Configuration) (*revocation.Witness, error) {
 	id := cred.CredentialTypeID
-	credtyp := conf.IrmaConfiguration.CredentialTypes[id]
+	credtyp := conf.IrmaConfiguration.Snapshot().CredentialTypes[id]
 	if !credtyp.RevocationSupported() || !session.Rrequest.SessionRequest().Base().RevocationSupported() {
 		return nil, nil
 	}
@@ -353,8 +353,8 @@ func (s *Server) validateIssuanceRequest(request *irma.IssuanceRequest) error {
 		}
 		cred.KeyCounter = privatekey.Counter
 
-		if s.conf.IrmaConfiguration.CredentialTypes[cred.CredentialTypeID].RevocationSupported() {
-			settings := s.conf.RevocationSettings[cred.CredentialTypeID]
+		if s.conf.IrmaConfiguration.Snapshot().CredentialTypes[cred.CredentialTypeID].RevocationSupported() {
+			settings := s.conf.RevocationSettings.Lookup(cred.CredentialTypeID)
 			if settings == nil || (settings.RevocationServerURL == "" && !settings.Server) {
 				return errors.Errorf("revocation enabled for %s but no revocation server configured", cred.CredentialTypeID)
 			}

@@ -108,7 +108,7 @@ func validateConf(conf *Configuration) error {
 		return server.LogError(err)
 	}
 
-	if conf.IrmaConfiguration.AttributeTypes[conf.KeyshareAttribute] == nil {
+	if conf.IrmaConfiguration.Snapshot().AttributeTypes[conf.KeyshareAttribute] == nil {
 		return server.LogError(errors.Errorf("Unknown keyshare attribute: %s", conf.KeyshareAttribute))
 	}
 	_, err = conf.IrmaConfiguration.PrivateKeys.Latest(conf.KeyshareAttribute.CredentialTypeIdentifier().IssuerIdentifier())

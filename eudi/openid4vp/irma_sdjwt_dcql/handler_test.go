@@ -65,7 +65,7 @@ const emailQuery = `{
 }`
 
 func deprecate(conf *irma.Configuration, credType string) {
-	conf.CredentialTypes[irma.NewCredentialTypeIdentifier(credType)].DeprecatedSince =
+	conf.Snapshot().CredentialTypes[irma.NewCredentialTypeIdentifier(credType)].DeprecatedSince =
 		irma.Timestamp(time.Now().Add(-24 * time.Hour))
 }
 
@@ -123,8 +123,8 @@ func testDeprecatedTypeLeftOutOfCredentialSet(t *testing.T) {
 
 func testDeprecatedIssuerNotOfferedToObtain(t *testing.T) {
 	h, _, conf := createTestDcqlHandlerWithConfiguration(t)
-	issuer := conf.CredentialTypes[irma.NewCredentialTypeIdentifier("test.test.email")].IssuerIdentifier()
-	conf.Issuers[issuer].DeprecatedSince = irma.Timestamp(time.Now().Add(-24 * time.Hour))
+	issuer := conf.Snapshot().CredentialTypes[irma.NewCredentialTypeIdentifier("test.test.email")].IssuerIdentifier()
+	conf.Snapshot().Issuers[issuer].DeprecatedSince = irma.Timestamp(time.Now().Add(-24 * time.Hour))
 
 	plan := buildPlan(t, h, emailQuery)
 
@@ -135,7 +135,7 @@ func testHeldDeprecatedCredentialIsDisclosable(t *testing.T) {
 	h, s, conf := createTestDcqlHandlerWithConfiguration(t)
 	info := storeTestCred(t, s, "test.test.email", map[string]string{"email": "a@t.com"})
 	issueURL := irma.TranslatedString{"en": "https://issuer.example.com", "nl": "https://issuer.example.com"}
-	conf.CredentialTypes[irma.NewCredentialTypeIdentifier("test.test.email")].IssueURL = &issueURL
+	conf.Snapshot().CredentialTypes[irma.NewCredentialTypeIdentifier("test.test.email")].IssueURL = &issueURL
 	deprecate(conf, "test.test.email")
 
 	plan := buildPlan(t, h, emailQuery)

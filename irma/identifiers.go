@@ -332,7 +332,7 @@ func (set *IrmaIdentifierSet) join(other *IrmaIdentifierSet) {
 
 func (set *IrmaIdentifierSet) Distributed(conf *Configuration) bool {
 	for id := range set.SchemeManagers {
-		if conf.SchemeManagers[id].Distributed() {
+		if conf.Snapshot().SchemeManagers[id].Distributed() {
 			return true
 		}
 	}

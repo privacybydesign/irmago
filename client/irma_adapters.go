@@ -17,6 +17,8 @@ type irmaSessionAdapter struct {
 func (a *irmaSessionAdapter) StatusUpdate(action irma.Action, status irma.ClientStatus) {}
 
 func (a *irmaSessionAdapter) ClientReturnURLSet(clientReturnURL string) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.ClientReturnUrl = clientReturnURL
 	// Don't dispatch yet if Status hasn't been populated. ClientReturnURLSet is
 	// the first irmaclient.Handler callback for sessions whose request carries
@@ -30,32 +32,44 @@ func (a *irmaSessionAdapter) ClientReturnURLSet(clientReturnURL string) {
 }
 
 func (a *irmaSessionAdapter) PairingRequired(pairingCode string) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_ShowPairingCode
 	a.session.State.PairingCode = pairingCode
 	a.session.dispatchState()
 }
 
 func (a *irmaSessionAdapter) Success(result string) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_Success
 	a.session.finish()
 }
 
 func (a *irmaSessionAdapter) Cancelled() {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.Status = clientmodels.Status_Dismissed
 	a.session.finish()
 }
 
 func (a *irmaSessionAdapter) Failure(err *irma.SessionError) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.error(err)
 }
 
 func (a *irmaSessionAdapter) KeyshareBlocked(manager irma.SchemeManagerIdentifier, duration int) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.State.PinBlockedTimeSeconds = &duration
 	a.session.State.Status = clientmodels.Status_RequestPin
 	a.session.dispatchState()
 }
 
 func (a *irmaSessionAdapter) KeyshareEnrollmentMissing(manager irma.SchemeManagerIdentifier) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.error(fmt.Errorf("keyshare enrollment is missing for scheme: '%s'", manager))
 }
 
@@ -66,6 +80,8 @@ func (a *irmaSessionAdapter) RequestIssuancePermission(
 	requestorInfo *irma.RequestorInfo,
 	callback irmaclient.PermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	s := a.session
 
 	// if the session type wasn't an issuance session before
@@ -125,6 +141,8 @@ func (a *irmaSessionAdapter) RequestVerificationPermission(
 	requestorInfo *irma.RequestorInfo,
 	callback irmaclient.PermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	s := a.session
 
 	s.State.Status = clientmodels.Status_RequestPermission
@@ -158,6 +176,8 @@ func (a *irmaSessionAdapter) RequestSignaturePermission(
 	requestorInfo *irma.RequestorInfo,
 	callback irmaclient.PermissionHandler,
 ) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	s := a.session
 
 	s.State.Status = clientmodels.Status_RequestPermission
@@ -187,6 +207,8 @@ func (a *irmaSessionAdapter) RequestSignaturePermission(
 }
 
 func (a *irmaSessionAdapter) RequestPin(remainingAttempts int, callback irmaclient.PinHandler) {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	s := a.session
 	s.State.Status = clientmodels.Status_RequestPin
 	if remainingAttempts >= 0 {
@@ -227,9 +249,11 @@ func (client *Client) rawLogEntryToLogInfo(entry *irmaclient.LogEntry) (clientmo
 		}, nil
 	}
 
+	snapshot := client.GetIrmaConfiguration().Snapshot()
+
 	// resolve the image for an irma session
 	if requestor != nil && requestor.Logo != nil {
-		requestorScheme, ok := client.GetIrmaConfiguration().RequestorSchemes[requestor.ID.RequestorSchemeIdentifier()]
+		requestorScheme, ok := snapshot.RequestorSchemes[requestor.ID.RequestorSchemeIdentifier()]
 		if ok && requestorScheme != nil {
 			path := requestor.ResolveLogoPath(requestorScheme)
 			requestor.LogoPath = &path
@@ -310,7 +334,7 @@ func (client *Client) rawLogEntryToLogInfo(entry *irmaclient.LogEntry) (clientmo
 			// The removed credential's type may not be in the configuration — that
 			// is what made it a ProblematicCredential worth deleting. Its log entry
 			// then carries only the identifiers; the activity log must still render.
-			credTypeInfo := irmaConfig.CredentialTypes[credentialTypeId]
+			credTypeInfo := snapshot.CredentialTypes[credentialTypeId]
 			if credTypeInfo == nil {
 				removedCreds = append(removedCreds, clientmodels.LogCredential{
 					CredentialId: credentialTypeId.String(),
@@ -321,7 +345,7 @@ func (client *Client) rawLogEntryToLogInfo(entry *irmaclient.LogEntry) (clientmo
 				})
 				continue
 			}
-			issuer := irmaConfig.Issuers[credTypeInfo.IssuerIdentifier()]
+			issuer := snapshot.Issuers[credTypeInfo.IssuerIdentifier()]
 
 			attributes := []clientmodels.Attribute{}
 			for _, atType := range sortedAttributeTypes(credTypeInfo.AttributeTypes) {
@@ -381,9 +405,10 @@ func disclosedAttributesToLogCredentials(irmaConfig *irma.Configuration, attribu
 	}
 
 	result := []clientmodels.LogCredential{}
+	snapshot := irmaConfig.Snapshot()
 	for credTypeId, disclosedByName := range grouped {
-		credTypeInfo := irmaConfig.CredentialTypes[credTypeId]
-		issuer := irmaConfig.Issuers[credTypeInfo.IssuerIdentifier()]
+		credTypeInfo := snapshot.CredentialTypes[credTypeId]
+		issuer := snapshot.Issuers[credTypeInfo.IssuerIdentifier()]
 
 		// Build attributes in display order, only for those that were disclosed
 		attributes := []clientmodels.Attribute{}
@@ -423,14 +448,15 @@ func disclosedAttributesToLogCredentials(irmaConfig *irma.Configuration, attribu
 // issuedCredentialsToLogCredentials converts an IRMA credential info list to LogCredential list.
 func issuedCredentialsToLogCredentials(irmaConfig *irma.Configuration, creds irma.CredentialInfoList, locale string) ([]clientmodels.LogCredential, error) {
 	result := []clientmodels.LogCredential{}
+	snapshot := irmaConfig.Snapshot()
 	for _, cred := range creds {
 		if cred == nil {
 			continue
 		}
 
 		credTypeId := cred.Identifier()
-		credTypeInfo := irmaConfig.CredentialTypes[credTypeId]
-		issuer := irmaConfig.Issuers[credTypeInfo.IssuerIdentifier()]
+		credTypeInfo := snapshot.CredentialTypes[credTypeId]
+		issuer := snapshot.Issuers[credTypeInfo.IssuerIdentifier()]
 
 		formats := []clientmodels.CredentialFormat{clientmodels.Format_Idemix}
 		if cred.InstanceCount != nil && *cred.InstanceCount > 0 {
@@ -475,10 +501,11 @@ func issuedCredentialsToLogCredentials(irmaConfig *irma.Configuration, creds irm
 // enriched with display metadata from irmaConfig.
 func openid4vpCredentialLogsToLogCredentials(irmaConfig *irma.Configuration, logs []irmaclient.CredentialLog, locale string) []clientmodels.LogCredential {
 	result := []clientmodels.LogCredential{}
+	snapshot := irmaConfig.Snapshot()
 	for _, log := range logs {
 		credTypeId := irma.NewCredentialTypeIdentifier(log.CredentialType)
-		credTypeInfo := irmaConfig.CredentialTypes[credTypeId]
-		issuer := irmaConfig.Issuers[credTypeInfo.IssuerIdentifier()]
+		credTypeInfo := snapshot.CredentialTypes[credTypeId]
+		issuer := snapshot.Issuers[credTypeInfo.IssuerIdentifier()]
 
 		formats := make([]clientmodels.CredentialFormat, len(log.Formats))
 		for i, f := range log.Formats {

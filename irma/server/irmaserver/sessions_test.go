@@ -285,9 +285,9 @@ func TestSessionHandlerInvokedOnTimeout(t *testing.T) {
 		Request:       irma.NewDisclosureRequest(irma.NewAttributeTypeIdentifier("irma-demo.RU.studentCard.studentID")),
 	}
 
-	var handlerInvoked bool
+	var handlerInvoked atomic.Bool
 	_, _, _, err = s.StartSession(request, func(result *server.SessionResult) {
-		handlerInvoked = true
+		handlerInvoked.Store(true)
 	}, "")
 	require.NoError(t, err)
 
@@ -295,7 +295,7 @@ func TestSessionHandlerInvokedOnTimeout(t *testing.T) {
 	s.sessions.(*memorySessionStore).deleteExpired()
 	time.Sleep(100 * time.Millisecond) // give session handler time to run
 
-	require.True(t, handlerInvoked)
+	require.True(t, handlerInvoked.Load())
 }
 
 // TestMemoryStoreExpiryDoesNotPanic is a regression test for the

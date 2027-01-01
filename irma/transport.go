@@ -45,8 +45,6 @@ var HTTPHeaders = map[string]http.Header{}
 // Logger is used for logging. If not set, init() will initialize it to logrus.StandardLogger().
 var Logger *logrus.Logger
 
-var transportlogger *log.Logger
-
 var tlsClientConfig *tls.Config
 
 func init() {
@@ -60,6 +58,12 @@ func init() {
 }
 
 func SetLogger(logger *logrus.Logger) {
+	// A server calls this each time it starts, mostly with the logger that is already set, while
+	// other goroutines are logging. Then we write nothing, as that would be a data race.
+	// Setting another logger is only safe before anything else runs.
+	if Logger == logger && gabi.Logger == logger && common.Logger == logger && revocation.Logger == logger {
+		return
+	}
 	Logger = logger
 	gabi.Logger = Logger
 	common.Logger = Logger
@@ -75,6 +79,8 @@ func SetTLSClientConfig(config *tls.Config) {
 
 // NewHTTPTransport returns a new HTTPTransport.
 func NewHTTPTransport(serverURL string, forceHTTPS bool) *HTTPTransport {
+	// Not a package variable: transports are made by several goroutines at once
+	var transportlogger *log.Logger
 	if Logger.IsLevelEnabled(logrus.TraceLevel) {
 		transportlogger = log.New(Logger.WriterLevel(logrus.TraceLevel), "transport: ", 0)
 	} else {
@@ -217,7 +223,7 @@ func (transport *HTTPTransport) request(
 	contenttype string,
 ) (response *http.Response, err error) {
 	u := transport.Server + url
-	if common.ForceHTTPS && transport.ForceHTTPS && !strings.HasPrefix(u, "https") {
+	if common.ForceHTTPS.Load() && transport.ForceHTTPS && !strings.HasPrefix(u, "https") {
 		return nil, &SessionError{ErrorType: ErrorHTTPS, Err: errors.New("remote server does not use https")}
 	}
 

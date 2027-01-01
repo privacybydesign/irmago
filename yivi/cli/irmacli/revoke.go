@@ -45,7 +45,7 @@ func postRevocation(request *irma.RevocationRequest, url, schemesPath, schemesAs
 		clihelpers.Die("failed to parse irma_configuration", err, Logger)
 	}
 
-	credtype, known := conf.CredentialTypes[request.CredentialType]
+	credtype, known := conf.Snapshot().CredentialTypes[request.CredentialType]
 	if !known {
 		clihelpers.Die("unknown credential type", nil, Logger)
 	}

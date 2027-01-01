@@ -180,7 +180,7 @@ func (s *Server) routeHandler(r chi.Router) http.Handler {
 // On configuration changes, update the keyshare core with all current public keys of the IRMA issuers.
 func (s *Server) loadIdemixKeys(conf *irma.Configuration) error {
 	errs := multierror.Error{}
-	for _, issuer := range conf.Issuers {
+	for _, issuer := range conf.Snapshot().Issuers {
 		keyIDs, err := conf.PublicKeyIndices(issuer.Identifier())
 		if err != nil {
 			errs.Errors = append(errs.Errors, errors.Errorf("issuer %v: could not find key IDs: %v", issuer, err))

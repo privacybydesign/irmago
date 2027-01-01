@@ -3,6 +3,7 @@ package irmaclient
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -78,11 +79,19 @@ type IrmaClient struct {
 	signer        Signer
 	sessions      sessions
 
-	jobs       chan func()   // queue of jobs to run
-	jobsPause  chan struct{} // sending pauses background jobs
-	jobsPaused bool
+	jobs      chan func()   // queue of jobs to run
+	jobsMutex sync.Mutex    // guards jobsPause and jobsDone
+	jobsPause chan struct{} // closing pauses background jobs; nil while paused
+	jobsDone  chan struct{} // closed when the last started job runner has stopped
 
+	// credMutex guards lookup and the revocation witnesses. Whoever adds or removes a credential
+	// holds it for the whole change, so a holder never sees lookup, the attributes and the cache
+	// out of step.
 	credMutex sync.Mutex
+	// attrMutex guards the attributes map: sessions change it while background jobs read it.
+	// Hold it only for the access to the map itself. A slice that is in the map is never
+	// changed: it is replaced.
+	attrMutex sync.RWMutex
 }
 
 // KeyshareHandler is used for asking the user for his email address and PIN,
@@ -210,15 +219,17 @@ func (client *IrmaClient) loadCredentialStorage() (err error) {
 	if client.secretkey, err = client.storage.LoadSecretKey(); err != nil {
 		return
 	}
-	if client.attributes, err = client.storage.LoadAttributes(); err != nil {
+	attributes, err := client.storage.LoadAttributes()
+	if err != nil {
 		return
 	}
+	client.setAllAttrs(attributes)
 	if client.keyshareServers, err = client.storage.LoadKeyshareServers(); err != nil {
 		return
 	}
 
 	client.lookup = map[string]*credLookup{}
-	for _, attrlistlist := range client.attributes {
+	for _, attrlistlist := range attributes {
 		for i, attrlist := range attrlistlist {
 			client.lookup[attrlist.Hash()] = &credLookup{id: attrlist.CredentialType().Identifier(), counter: i}
 		}
@@ -235,19 +246,26 @@ func (client *IrmaClient) reportError(err error) {
 // StartJobs performs scheduled background jobs in separate goroutines.
 // Pause pending jobs with PauseJobs().
 func (client *IrmaClient) StartJobs() {
+	client.jobsMutex.Lock()
+	defer client.jobsMutex.Unlock()
+
 	irma.Logger.Debug("starting jobs")
 	if client.jobsPause != nil {
 		irma.Logger.Debug("already running")
 		return
 	}
 
-	client.jobsPaused = false
-	client.jobsPause = make(chan struct{})
+	pause, done, previous := make(chan struct{}), make(chan struct{}), client.jobsDone
+	client.jobsPause, client.jobsDone = pause, done
 	go func() {
+		defer close(done)
+		// A paused runner may still be busy with its last job: jobs never run at the same time
+		if previous != nil {
+			<-previous
+		}
 		for {
 			select {
-			case <-client.jobsPause:
-				client.jobsPause = nil
+			case <-pause:
 				irma.Logger.Debug("jobs stopped")
 				return
 			case job := <-client.jobs:
@@ -261,13 +279,16 @@ func (client *IrmaClient) StartJobs() {
 
 // PauseJobs pauses background job processing.
 func (client *IrmaClient) PauseJobs() {
+	client.jobsMutex.Lock()
+	defer client.jobsMutex.Unlock()
+
 	irma.Logger.Debug("pausing jobs")
-	if client.jobsPaused {
+	if client.jobsPause == nil {
 		irma.Logger.Debug("already paused")
 		return
 	}
-	client.jobsPaused = true
 	close(client.jobsPause)
+	client.jobsPause = nil
 }
 
 // refused tells whether verifiers no longer accept the credential: its issuer revoked it, or
@@ -292,7 +313,7 @@ func (client *IrmaClient) refused(attrs *irma.AttributeList) bool {
 func (client *IrmaClient) CredentialInfoList() irma.CredentialInfoList {
 	list := irma.CredentialInfoList([]*irma.CredentialInfo{})
 
-	for _, attrlistlist := range client.attributes {
+	for _, attrlistlist := range client.allAttrs() {
 		for _, attrlist := range attrlistlist {
 			info := attrlist.Info()
 			if info == nil {
@@ -309,6 +330,9 @@ func (client *IrmaClient) CredentialInfoList() irma.CredentialInfoList {
 // addCredential adds the specified credential to the Client, saving its signature
 // immediately, and optionally cm.attributes as well.
 func (client *IrmaClient) addCredential(cred *credential) (err error) {
+	client.credMutex.Lock()
+	defer client.credMutex.Unlock()
+
 	id := irma.NewCredentialTypeIdentifier("")
 	if cred.CredentialType() != nil {
 		id = cred.CredentialType().Identifier()
@@ -318,7 +342,7 @@ func (client *IrmaClient) addCredential(cred *credential) (err error) {
 	// (it makes no sense to possess duplicate credentials, but the new signature might contain new
 	// functionality such as a nonrevocation witness, so it does not suffice to just return here)
 	index := -1
-	for _, attrlistlist := range client.attributes {
+	for _, attrlistlist := range client.allAttrs() {
 		for i, attrs := range attrlistlist {
 			if attrs.Hash() == cred.attrs.Hash() {
 				index = i
@@ -353,9 +377,10 @@ func (client *IrmaClient) addCredential(cred *credential) (err error) {
 	}
 
 	// Append the new cred to our attributes and credentials
-	client.attributes[id] = append(client.attrs(id), cred.attrs)
+	list := append(slices.Clone(client.attrs(id)), cred.attrs)
+	client.setAttrs(id, list)
 	if !id.Empty() {
-		counter := len(client.attributes[id]) - 1
+		counter := len(list) - 1
 		credlookup := credLookup{id: id, counter: counter}
 		client.credentialsCache.Set(credlookup, cred)
 		client.lookup[cred.attrs.Hash()] = &credlookup
@@ -365,7 +390,7 @@ func (client *IrmaClient) addCredential(cred *credential) (err error) {
 		if err = client.storage.TxStoreSignature(tx, cred); err != nil {
 			return err
 		}
-		return client.storage.TxStoreAttributes(tx, id, client.attributes[id])
+		return client.storage.TxStoreAttributes(tx, id, client.attrs(id))
 	})
 }
 
@@ -379,14 +404,16 @@ func generateSecretKey() (*secretKey, error) {
 
 // Removal methods
 
+// remove is for callers that hold credMutex.
 func (client *IrmaClient) remove(id irma.CredentialTypeIdentifier, index int) error {
 	// Remove attributes
-	list, exists := client.attributes[id]
-	if !exists || index >= len(list) {
+	list := client.attrs(id)
+	if index >= len(list) {
 		return errors.Errorf("Can't remove credential %s-%d: no such credential", id.String(), index)
 	}
 	attrs := list[index]
-	client.attributes[id] = append(list[:index], list[index+1:]...)
+	remaining := slices.Delete(slices.Clone(list), index, index+1)
+	client.setAttrs(id, remaining)
 
 	removed := map[irma.CredentialTypeIdentifier][]irma.TranslatedString{}
 	removed[id] = attrs.Strings()
@@ -395,7 +422,7 @@ func (client *IrmaClient) remove(id irma.CredentialTypeIdentifier, index int) er
 		if err := client.storage.TxDeleteSignature(tx, attrs.Hash()); err != nil {
 			return err
 		}
-		if err := client.storage.TxStoreAttributes(tx, id, client.attributes[id]); err != nil {
+		if err := client.storage.TxStoreAttributes(tx, id, client.attrs(id)); err != nil {
 			return err
 		}
 		return nil
@@ -413,14 +440,12 @@ func (client *IrmaClient) remove(id irma.CredentialTypeIdentifier, index int) er
 	// credentials' stale entries in place, so a later credentialByHash lookup
 	// (whose counter had been decremented) returned the wrong instance — the
 	// root cause of disclosing the wrong credential after a deletion.
-	// `list` still has its original length
-	// here because append() reused its backing array without changing the
-	// `list` header.
+	// `list` is the list from before the removal, so it still has its original length.
 	for i := index; i < len(list); i++ {
 		client.credentialsCache.Delete(credLookup{id: id, counter: i})
 	}
 	delete(client.lookup, attrs.Hash())
-	for i, attrs := range client.attributes[id] {
+	for i, attrs := range client.attrs(id) {
 		client.lookup[attrs.Hash()].counter = i
 	}
 	return nil
@@ -428,7 +453,14 @@ func (client *IrmaClient) remove(id irma.CredentialTypeIdentifier, index int) er
 
 // RemoveCredential removes the specified credential if that is allowed.
 func (client *IrmaClient) RemoveCredential(id irma.CredentialTypeIdentifier, index int) error {
-	if client.Configuration.CredentialTypes[id].DisallowDelete {
+	client.credMutex.Lock()
+	defer client.credMutex.Unlock()
+	return client.removeIfAllowed(id, index)
+}
+
+// removeIfAllowed is RemoveCredential for a caller that holds credMutex.
+func (client *IrmaClient) removeIfAllowed(id irma.CredentialTypeIdentifier, index int) error {
+	if client.Configuration.Snapshot().CredentialTypes[id].DisallowDelete {
 		return errors.Errorf("configuration does not allow removal of credential type %s", id.String())
 	}
 	return client.remove(id, index)
@@ -436,11 +468,13 @@ func (client *IrmaClient) RemoveCredential(id irma.CredentialTypeIdentifier, ind
 
 // RemoveCredentialByHash removes the specified credential.
 func (client *IrmaClient) RemoveCredentialByHash(hash string) error {
+	client.credMutex.Lock() // from the lookup to the removal, so that the position stays right
+	defer client.credMutex.Unlock()
 	cred, index, err := client.credentialByHash(hash)
 	if err != nil {
 		return err
 	}
-	return client.RemoveCredential(cred.CredentialType().Identifier(), index)
+	return client.removeIfAllowed(cred.CredentialType().Identifier(), index)
 }
 
 // RemoveStorage removes all attributes, signatures, logs and userdata.
@@ -450,10 +484,12 @@ func (client *IrmaClient) RemoveStorage() error {
 	var err error
 
 	// Remove data from memory
-	client.attributes = make(map[irma.CredentialTypeIdentifier][]*irma.AttributeList)
+	client.credMutex.Lock()
+	client.setAllAttrs(make(map[irma.CredentialTypeIdentifier][]*irma.AttributeList))
 	client.keyshareServers = make(map[irma.SchemeManagerIdentifier]*keyshareServer)
 	client.credentialsCache = concmap.New[credLookup, *credential]()
 	client.lookup = make(map[string]*credLookup)
+	client.credMutex.Unlock()
 
 	if err = client.storage.DeleteAll(); err != nil {
 		return err
@@ -476,14 +512,30 @@ func (client *IrmaClient) RemoveStorage() error {
 
 // Attribute and credential getter methods
 
-// attrs returns cm.attributes[id], initializing it to an empty slice if necessary
+// attrs returns client.attributes[id]. It only reads: background jobs call it too.
 func (client *IrmaClient) attrs(id irma.CredentialTypeIdentifier) []*irma.AttributeList {
-	list, exists := client.attributes[id]
-	if !exists {
-		list = make([]*irma.AttributeList, 0, 1)
-		client.attributes[id] = list
-	}
-	return list
+	client.attrMutex.RLock()
+	defer client.attrMutex.RUnlock()
+	return client.attributes[id]
+}
+
+// allAttrs returns a copy of client.attributes, to range over without holding the lock.
+func (client *IrmaClient) allAttrs() map[irma.CredentialTypeIdentifier][]*irma.AttributeList {
+	client.attrMutex.RLock()
+	defer client.attrMutex.RUnlock()
+	return maps.Clone(client.attributes)
+}
+
+func (client *IrmaClient) setAttrs(id irma.CredentialTypeIdentifier, list []*irma.AttributeList) {
+	client.attrMutex.Lock()
+	defer client.attrMutex.Unlock()
+	client.attributes[id] = list
+}
+
+func (client *IrmaClient) setAllAttrs(attributes map[irma.CredentialTypeIdentifier][]*irma.AttributeList) {
+	client.attrMutex.Lock()
+	defer client.attrMutex.Unlock()
+	client.attributes = attributes
 }
 
 // Attributes returns the attribute list of the requested credential, or nil if we do not have it.
@@ -500,7 +552,7 @@ func (client *IrmaClient) attributesByHash(hash string) (*irma.AttributeList, in
 	if !present {
 		return nil, 0
 	}
-	return client.attributes[lookup.id][lookup.counter], lookup.counter
+	return client.attrs(lookup.id)[lookup.counter], lookup.counter
 }
 
 func (client *IrmaClient) credentialByHash(hash string) (*credential, int, error) {
@@ -573,7 +625,7 @@ func (client *IrmaClient) credCandidates(request irma.SessionRequest, con irma.A
 	satisfiable := true
 
 	for _, credTypeID := range con.CredentialTypes() {
-		attrlistlist := client.attributes[credTypeID]
+		attrlistlist := client.attrs(credTypeID)
 		var c []*credCandidate
 		haveUsableCred := false
 		for _, attrlist := range attrlistlist {
@@ -609,7 +661,7 @@ func (client *IrmaClient) addCredSuggestion(
 	request irma.SessionRequest, credTypeID irma.CredentialTypeIdentifier,
 	haveCandidates bool,
 ) bool {
-	credType := client.Configuration.CredentialTypes[credTypeID]
+	credType := client.Configuration.Snapshot().CredentialTypes[credTypeID]
 	if client.Configuration.CredentialTypeDeprecated(credTypeID) {
 		return false
 	}
@@ -838,7 +890,7 @@ func (client *IrmaClient) groupCredentials(choice *irma.DisclosureChoice) (
 				continue // In this case we only disclose the metadata attribute, which is already handled above
 			}
 
-			attrIndex, err := client.Configuration.CredentialTypes[identifier.CredentialTypeIdentifier()].IndexOf(identifier)
+			attrIndex, err := client.Configuration.Snapshot().CredentialTypes[identifier.CredentialTypeIdentifier()].IndexOf(identifier)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -863,7 +915,9 @@ func (client *IrmaClient) ProofBuilders(choice *irma.DisclosureChoice, request i
 	var builders gabi.ProofBuilderList
 	var builder gabi.ProofBuilder
 	for _, grp := range todisclose {
+		client.credMutex.Lock() // a session or the app may be adding or removing a credential right now
 		cred, err := client.credentialByID(grp.cred)
+		client.credMutex.Unlock()
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -871,7 +925,9 @@ func (client *IrmaClient) ProofBuilders(choice *irma.DisclosureChoice, request i
 			return nil, nil, nil, revocation.ErrorRevoked
 		}
 		nonrev := request.Base().RequestsRevocation(cred.CredentialType().Identifier())
+		client.credMutex.Lock() // a revocation update may be changing the witness right now
 		builder, err = cred.CreateDisclosureProofBuilder(grp.attrs, nil, nonrev)
+		client.credMutex.Unlock()
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -898,6 +954,19 @@ func (client *IrmaClient) ProofBuilders(choice *irma.DisclosureChoice, request i
 	return builders, attributeIndices, timestamp, nil
 }
 
+// copySignedAccumulators gives each nonrevocation proof its own copy of the signed accumulator.
+// gabi lets a proof share that struct with the witness, and writes a newer signature into it.
+func (client *IrmaClient) copySignedAccumulators(proofs gabi.ProofList) {
+	client.credMutex.Lock()
+	defer client.credMutex.Unlock()
+	for _, proof := range proofs {
+		if proofd, ok := proof.(*gabi.ProofD); ok && proofd.NonRevocationProof != nil {
+			sacc := *proofd.NonRevocationProof.SignedAccumulator
+			proofd.NonRevocationProof.SignedAccumulator = &sacc
+		}
+	}
+}
+
 // Proofs computes disclosure proofs containing the attributes specified by choice.
 func (client *IrmaClient) Proofs(choice *irma.DisclosureChoice, request irma.SessionRequest) (*irma.Disclosure, *atum.Timestamp, error) {
 	builders, choices, timestamp, err := client.ProofBuilders(choice, request)
@@ -910,6 +979,7 @@ func (client *IrmaClient) Proofs(choice *irma.DisclosureChoice, request irma.Ses
 	if err != nil {
 		return nil, nil, err
 	}
+	client.copySignedAccumulators(proofs)
 	return &irma.Disclosure{
 		Proofs:  proofs,
 		Indices: choices,
@@ -941,11 +1011,12 @@ func (client *IrmaClient) IssuanceProofBuilders(
 		}
 	}
 
+	snapshot := client.Configuration.Snapshot()
 	for _, futurecred := range request.Credentials {
 		var pk *gabikeys.PublicKey
 		keyID := futurecred.PublicKeyIdentifier()
 		schemeID := keyID.Issuer.SchemeManagerIdentifier()
-		distributed := client.Configuration.SchemeManagers[schemeID].Distributed()
+		distributed := snapshot.SchemeManagers[schemeID].Distributed()
 		var keyshareP *big.Int
 		var present bool
 		if distributed {
@@ -959,7 +1030,7 @@ func (client *IrmaClient) IssuanceProofBuilders(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		credtype := client.Configuration.CredentialTypes[futurecred.CredentialTypeID]
+		credtype := snapshot.CredentialTypes[futurecred.CredentialTypeID]
 		credBuilder, err := gabi.NewCredentialBuilder(pk, request.GetContext(),
 			client.secretkey.Key, issuerProofNonce, keyshareP, credtype.RandomBlindAttributeIndices())
 		if err != nil {
@@ -990,6 +1061,7 @@ func (client *IrmaClient) IssueCommitments(
 	if err != nil {
 		return nil, nil, err
 	}
+	client.copySignedAccumulators(proofs)
 
 	var keyBindingPubKeys []jwk.Key = nil
 
@@ -1080,7 +1152,7 @@ func (client *IrmaClient) ConstructCredentials(msg []*gabi.IssueSignatureMessage
 
 func (client *IrmaClient) genSchemeManagersList(enrolled bool) []irma.SchemeManagerIdentifier {
 	list := []irma.SchemeManagerIdentifier{}
-	for name, manager := range client.Configuration.SchemeManagers {
+	for name, manager := range client.Configuration.Snapshot().SchemeManagers {
 		if _, contains := client.keyshareServers[name]; manager.Distributed() && contains == enrolled {
 			list = append(list, manager.Identifier())
 		}
@@ -1107,7 +1179,7 @@ func (client *IrmaClient) KeyshareEnroll(manager irma.SchemeManagerIdentifier, e
 }
 
 func (client *IrmaClient) keyshareEnrollWorker(managerID irma.SchemeManagerIdentifier, email *string, pin string, lang string) error {
-	manager, ok := client.Configuration.SchemeManagers[managerID]
+	manager, ok := client.Configuration.Snapshot().SchemeManagers[managerID]
 	if !ok {
 		return errors.New("Unknown scheme manager")
 	}
@@ -1184,7 +1256,7 @@ func (client *IrmaClient) keyshareEnrollWorker(managerID irma.SchemeManagerIdent
 		},
 		resultErr: make(chan error),
 	}
-	client.newQrSession(qr, handler)
+	client.newQrSession(qr, handler, nil)
 	go func() {
 		err := <-handler.resultErr
 		if err != nil {
@@ -1214,7 +1286,7 @@ func (client *IrmaClient) KeyshareVerifyPin(
 	pin string,
 	schemeid irma.SchemeManagerIdentifier,
 ) (success bool, triesRemaing int, blockedSecs int, err error) {
-	scheme := client.Configuration.SchemeManagers[schemeid]
+	scheme := client.Configuration.Snapshot().SchemeManagers[schemeid]
 	if scheme == nil || !scheme.Distributed() {
 		return false, 0, 0, &irma.SessionError{
 			Err:       errors.Errorf("Can't verify pin of scheme %s", schemeid.String()),
@@ -1238,7 +1310,7 @@ var ErrKeysharePinRequired = errors.New("keyshare server requires PIN verificati
 // KeyshareLinkedEmails returns the email addresses linked to the user's keyshare server account,
 // or ErrKeysharePinRequired without a valid token from KeyshareVerifyPin.
 func (client *IrmaClient) KeyshareLinkedEmails(schemeID irma.SchemeManagerIdentifier) ([]irma.KeyshareLinkedEmail, error) {
-	scheme := client.Configuration.SchemeManagers[schemeID]
+	scheme := client.Configuration.Snapshot().SchemeManagers[schemeID]
 	kss := client.keyshareServers[schemeID]
 	if scheme == nil || kss == nil {
 		return nil, errors.Errorf("not enrolled to keyshare server of scheme %s", schemeID)
@@ -1332,7 +1404,7 @@ func (client *IrmaClient) keyshareChangePinWorker(managerID irma.SchemeManagerId
 		return errors.New("Unknown keyshare server")
 	}
 
-	transport := irma.NewHTTPTransport(client.Configuration.SchemeManagers[managerID].KeyshareServer, !client.Preferences.DeveloperMode)
+	transport := irma.NewHTTPTransport(client.Configuration.Snapshot().SchemeManagers[managerID].KeyshareServer, !client.Preferences.DeveloperMode)
 
 	claims := irma.KeyshareChangePinClaims{
 		Username: kss.Username,
@@ -1405,7 +1477,7 @@ func (client *IrmaClient) stripStorage(schemeIDs []irma.SchemeManagerIdentifier,
 	}()
 
 	remainingSchemes := make(map[irma.SchemeManagerIdentifier]struct{})
-	for schemeID := range client.Configuration.SchemeManagers {
+	for schemeID := range client.Configuration.Snapshot().SchemeManagers {
 		remainingSchemes[schemeID] = struct{}{}
 	}
 	for _, schemeID := range schemeIDs {
@@ -1466,7 +1538,7 @@ func (client *IrmaClient) stripStorage(schemeIDs []irma.SchemeManagerIdentifier,
 
 func (client *IrmaClient) ensureKeyshareAttributeValid(pin string, kss *keyshareServer, transport *irma.HTTPTransport) {
 	// The user has no way to deal with the errors that may occur here, so we just report them and return.
-	manager := client.Configuration.SchemeManagers[kss.SchemeManagerIdentifier]
+	manager := client.Configuration.Snapshot().SchemeManagers[kss.SchemeManagerIdentifier]
 	attrs := client.Attributes(irma.NewAttributeTypeIdentifier(manager.KeyshareAttribute).CredentialTypeIdentifier(), 0)
 	if attrs == nil {
 		client.reportError(errors.New("keyshare attribute not present"))
@@ -1483,7 +1555,7 @@ func (client *IrmaClient) ensureKeyshareAttributeValid(pin string, kss *keyshare
 			pin:       pin,
 			resultErr: make(chan error),
 		}
-		client.newQrSession(qr, handler)
+		client.newQrSession(qr, handler, nil)
 		if err := <-handler.resultErr; err != nil {
 			client.reportError(err)
 			return
@@ -1527,14 +1599,11 @@ func (client *IrmaClient) ConfigurationUpdated(downloaded *irma.IrmaIdentifierSe
 		return nil
 	}
 
-	var contains bool
 	for id := range downloaded.CredentialTypes {
-		if _, contains = client.attributes[id]; !contains {
-			continue
-		}
-		for i := range client.attributes[id] {
-			attrs := client.attributes[id][i].Ints
-			diff := len(client.Configuration.CredentialTypes[id].AttributeTypes) - (len(attrs) - 1)
+		list := client.attrs(id)
+		for i := range list {
+			attrs := list[i].Ints
+			diff := len(client.Configuration.Snapshot().CredentialTypes[id].AttributeTypes) - (len(attrs) - 1)
 			if diff <= 0 {
 				continue
 			}
@@ -1542,8 +1611,8 @@ func (client *IrmaClient) ConfigurationUpdated(downloaded *irma.IrmaIdentifierSe
 			for j := len(attrs) - diff; j < len(attrs); j++ {
 				attrs[j] = big.NewInt(0)
 			}
-			client.attributes[id][i].Ints = attrs
-			if err := client.storage.StoreAttributes(id, client.attributes[id]); err != nil {
+			list[i].Ints = attrs
+			if err := client.storage.StoreAttributes(id, client.attrs(id)); err != nil {
 				return err
 			}
 
@@ -1560,7 +1629,7 @@ func (client *IrmaClient) ConfigurationUpdated(downloaded *irma.IrmaIdentifierSe
 
 // RemoveScheme removes the given scheme manager and all credentials and log entries related to it.
 func (client *IrmaClient) RemoveScheme(schemeID irma.SchemeManagerIdentifier) error {
-	scheme, ok := client.Configuration.SchemeManagers[schemeID]
+	scheme, ok := client.Configuration.Snapshot().SchemeManagers[schemeID]
 	if !ok {
 		return errors.New("unknown scheme manager")
 	}
@@ -1586,7 +1655,7 @@ func (client *IrmaClient) RemoveScheme(schemeID irma.SchemeManagerIdentifier) er
 
 // RemoveRequestorScheme removes the given requestor scheme and all requestors and issue wizards related to it.
 func (client *IrmaClient) RemoveRequestorScheme(schemeID irma.RequestorSchemeIdentifier) error {
-	scheme, ok := client.Configuration.RequestorSchemes[schemeID]
+	scheme, ok := client.Configuration.Snapshot().RequestorSchemes[schemeID]
 	if !ok {
 		return errors.New("unknown requestor scheme")
 	}

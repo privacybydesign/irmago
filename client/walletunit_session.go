@@ -45,14 +45,19 @@ func (p *sessionPinPrompter) RequestPin(remainingAttempts *int) (string, bool) {
 		}
 	}
 
+	s.mu.Lock()
 	s.State.Status = clientmodels.Status_RequestPin
 	s.State.RemainingPinAttempts = remainingAttempts
 	s.State.PinBlockedTimeSeconds = nil
 	s.pinHandler = answer
 	s.cancelPinRequest = func() { answer(false, "") }
 	s.dispatchState()
+	s.mu.Unlock() // not held while the user is asked: dismissing takes it
 
 	a := <-answers
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.cancelPinRequest = nil
 	if !a.Proceed {
 		s.endedByWalletUnit = true
@@ -66,6 +71,8 @@ func (p *sessionPinPrompter) RequestPin(remainingAttempts *int) (string, bool) {
 func (p *sessionPinPrompter) PinBlocked(duration time.Duration) {
 	s := p.session
 	seconds := int(duration.Round(time.Second) / time.Second)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.endedByWalletUnit = true
 	s.State.Status = clientmodels.Status_RequestPin
 	s.State.PinBlockedTimeSeconds = &seconds

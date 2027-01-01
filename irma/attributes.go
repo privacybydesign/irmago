@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"sync"
 	"time"
 
 	"github.com/eknkc/basex"
@@ -38,7 +39,6 @@ type metadataField struct {
 // MetadataAttribute represents a metadata attribute. Contains the credential type, signing date, validity, and the public key counter.
 type MetadataAttribute struct {
 	Int  *big.Int
-	pk   *gabikeys.PublicKey
 	Conf *Configuration
 }
 
@@ -49,10 +49,12 @@ type AttributeList struct {
 	Ints                []*big.Int
 	Revoked             bool `json:",omitempty"`
 	RevocationSupported bool `json:",omitempty"`
-	strings             []TranslatedString
-	attrMap             map[AttributeTypeIdentifier]TranslatedString
-	info                *CredentialInfo
-	h                   string
+	// Guards the three fields below, which are computed on first use: several goroutines
+	// may ask for them at the same time.
+	cacheMutex sync.Mutex
+	strings    []TranslatedString
+	attrMap    map[AttributeTypeIdentifier]TranslatedString
+	h          string
 }
 
 // NewAttributeListFromInts initializes a new AttributeList from a list of bigints.
@@ -72,12 +74,9 @@ func NewAttributeListFromInts(ints []*big.Int, conf *Configuration) *AttributeLi
 	}
 }
 
+// Info returns a new CredentialInfo on each call: callers change it, from several goroutines.
 func (al *AttributeList) Info() *CredentialInfo {
-	if al.info == nil {
-		al.info = al.CredentialInfo()
-	}
-	al.info.Revoked = al.Revoked
-	return al.info
+	return al.CredentialInfo()
 }
 
 // EqualsExceptMetadata checks whether two AttributeLists have the same attribute values.
@@ -97,6 +96,8 @@ func (al *AttributeList) EqualsExceptMetadata(ol *AttributeList) bool {
 }
 
 func (al *AttributeList) Hash() string {
+	al.cacheMutex.Lock()
+	defer al.cacheMutex.Unlock()
 	if al.h == "" {
 		bytes := []byte{}
 		for _, i := range al.Ints {
@@ -115,11 +116,14 @@ func (al *AttributeList) Hash() string {
 }
 
 func (al *AttributeList) Map() map[AttributeTypeIdentifier]TranslatedString {
+	strs := al.Strings() // before we take the lock: Strings takes it too
+	al.cacheMutex.Lock()
+	defer al.cacheMutex.Unlock()
 	if al.attrMap == nil {
 		al.attrMap = make(map[AttributeTypeIdentifier]TranslatedString)
 		ctid := al.CredentialType().Identifier()
-		attrTypes := al.Conf.CredentialTypes[ctid].AttributeTypes
-		for i, val := range al.Strings() {
+		attrTypes := al.Conf.Snapshot().CredentialTypes[ctid].AttributeTypes
+		for i, val := range strs {
 			if attrTypes[i].RevocationAttribute {
 				continue
 			}
@@ -131,6 +135,8 @@ func (al *AttributeList) Map() map[AttributeTypeIdentifier]TranslatedString {
 
 // Strings converts the current instance to human-readable strings.
 func (al *AttributeList) Strings() []TranslatedString {
+	al.cacheMutex.Lock()
+	defer al.cacheMutex.Unlock()
 	if al.strings == nil {
 		al.strings = make([]TranslatedString, len(al.Ints)-1)
 		for i := range al.Ints[1:] { // skip metadata
@@ -249,7 +255,7 @@ func MetadataFromInt(i *big.Int, conf *Configuration) *MetadataAttribute {
 // 0 as keycounter
 // ValidityDefault (half a year) as default validity.
 func NewMetadataAttribute(version byte) *MetadataAttribute {
-	val := MetadataAttribute{new(big.Int), nil, nil}
+	val := MetadataAttribute{Int: new(big.Int)}
 	val.setField(versionField, []byte{version})
 	val.setSigningDate(time.Now())
 	val.setKeyCounter(0)
@@ -270,14 +276,8 @@ func (attr *MetadataAttribute) Bytes() []byte {
 // PublicKey extracts identifier of the Idemix public key with which this instance was signed,
 // and returns this public key.
 func (attr *MetadataAttribute) PublicKey() (*gabikeys.PublicKey, error) {
-	if attr.pk == nil {
-		var err error
-		attr.pk, err = attr.Conf.PublicKey(attr.CredentialType().IssuerIdentifier(), attr.KeyCounter())
-		if err != nil {
-			return nil, err
-		}
-	}
-	return attr.pk, nil
+	// Not cached here: the configuration caches keys, and several goroutines may ask at once
+	return attr.Conf.PublicKey(attr.CredentialType().IssuerIdentifier(), attr.KeyCounter())
 }
 
 // Version returns the metadata version of this instance
