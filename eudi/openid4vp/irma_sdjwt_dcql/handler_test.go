@@ -819,7 +819,7 @@ func createTestDcqlHandlerWithConfiguration(t *testing.T) (*dcql.DcqlHandler, *i
 	keyBinder := sdjwt.NewDefaultKeyBinderWithInMemoryStorage()
 	return dcql.NewDcqlHandler([]dcql.DcqlCredentialQueryHandler{
 		irma_sdjwt_dcql.New(storage, conf, keyBinder, nil),
-	}), storage, conf
+	}, nil), storage, conf
 }
 
 func storeTestCred(t *testing.T, storage *irmaclient.InMemorySdJwtVcStorage, vct string, claims map[string]string) irmaclient.SdJwtVcBatchMetadata {

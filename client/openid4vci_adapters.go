@@ -18,6 +18,9 @@ type openid4vciSessionAdapter struct {
 func (a *openid4vciSessionAdapter) Failure(err *clientmodels.SessionError) {
 	a.session.mu.Lock()
 	defer a.session.mu.Unlock()
+	if a.session.endedByWalletUnit {
+		return
+	}
 	a.session.State.Status = clientmodels.Status_Error
 	a.session.State.Error = err
 	a.session.finish()
@@ -26,6 +29,9 @@ func (a *openid4vciSessionAdapter) Failure(err *clientmodels.SessionError) {
 func (a *openid4vciSessionAdapter) Cancelled() {
 	a.session.mu.Lock()
 	defer a.session.mu.Unlock()
+	if a.session.endedByWalletUnit {
+		return
+	}
 	a.session.State.Status = clientmodels.Status_Dismissed
 	a.session.finish()
 }
