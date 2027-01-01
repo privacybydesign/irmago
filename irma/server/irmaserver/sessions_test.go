@@ -29,6 +29,7 @@ func init() {
 func sessionsConf(t *testing.T) *server.Configuration {
 	return &server.Configuration{
 		Logger:      logger,
+		LoggerEntry: logrus.NewEntry(logger), // some tests use it without Check()
 		SchemesPath: filepath.Join(test.FindTestdataFolder(t), "irma_configuration"),
 	}
 }
